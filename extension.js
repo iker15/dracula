@@ -48,11 +48,35 @@ async function asegurarModelo(dir, discreto) {
   try { await descargando; } finally { descargando = null; }
 }
 
-async function pedirLocal(dir, carpeta, archivoActual, enunciado) {
-  await asegurarModelo(dir);
-  const instr = ["Eres un programador que resuelve enunciados usando el codigo que te pasen del proyecto (sus clases, funciones y variables).", ...REGLAS].join("\n");
-  try { return await L.resolverLocal(dir, carpeta, path.join(carpeta, archivoActual), enunciado, instr); }
-  finally { await L.liberar(); }
+const REGLAS_LOCAL = [
+  "No hagas nada que no pida el enunciado ni inventes nada.",
+  "Todos los import van arriba del todo.",
+  "Haz print del resultado cuando pida mostrar, contar o calcular.",
+  "Usa seaborn (sns) si el enunciado lo nombra o pide hue.",
+  "Termina las graficas con plt.show().",
+  "Variables en espanol con nombres claros en minuscula y con guiones bajos (como precios_con_descuento o array_de_coches), nunca x1, ar1 ni abreviaturas.",
+].join("\n");
+
+// sin internet: va ejercicio a ejercicio; mientras escribe uno ya piensa el siguiente
+async function resolverLocal(dirModelo, l) {
+  await asegurarModelo(dirModelo);
+  // foto del proyecto antes de empezar a escribir
+  if (l.proyecto === undefined) l.proyecto = L.leerContexto(l.carpeta, path.join(l.carpeta, l.archivo));
+  const pensar = (k) => L.resolverEjercicio(dirModelo, l.carpeta, path.join(l.carpeta, l.archivo), l.ejercicios[k], REGLAS_LOCAL, l.hechos, l.proyecto);
+  try {
+    let siguiente = l.siguiente < l.ejercicios.length ? pensar(l.siguiente) : null;
+    while (siguiente) {
+      const archivos = await siguiente;
+      for (const a of archivos) l.hechos[a.ruta] = (l.hechos[a.ruta] ? l.hechos[a.ruta] + "\n" : "") + a.contenido;
+      l.siguiente++;
+      siguiente = l.siguiente < l.ejercicios.length ? pensar(l.siguiente) : null;
+      if (siguiente) siguiente.catch(() => {});
+      const t = { carpeta: l.carpeta, archivos: archivos.map((a) => ({ ruta: a.ruta, contenido: a.contenido, anadir: true })), indice: 0, local: l, empezado: l.siguiente > 1 };
+      guardarTrabajo(t);
+      await ejecutarTrabajo(t, true);
+    }
+    guardarTrabajo(null);
+  } finally { await L.liberar(); }
 }
 
 function pedirSolucion(carpeta, archivoActual, enunciado) {
@@ -87,15 +111,17 @@ function pedirSolucion(carpeta, archivoActual, enunciado) {
 }
 
 // mezcla lo que ya hay con la solucion: las lineas viejas se quedan, las nuevas se escriben
+// dos lineas son la misma aunque cambien espacios o comillas
+const igual = (a, b) => { const k = (l) => l.trim().replace(/'/g, '"').replace(/\s+/g, " "); return k(a) === k(b); };
 function mezclar(viejas, nuevas) {
   const n = viejas.length, m = nuevas.length;
   const t = Array.from({ length: n + 1 }, () => new Array(m + 1).fill(0));
-  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) t[i][j] = viejas[i] === nuevas[j] ? t[i + 1][j + 1] + 1 : Math.max(t[i + 1][j], t[i][j + 1]);
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) t[i][j] = igual(viejas[i], nuevas[j]) ? t[i + 1][j + 1] + 1 : Math.max(t[i + 1][j], t[i][j + 1]);
   const lineas = [], existentes = [];
   let i = 0, j = 0;
   while (i < n || j < m) {
-    if (i < n && j < m && viejas[i] === nuevas[j]) { lineas.push(viejas[i]); existentes.push(true); i++; j++; }
-    else if (j < m && (i >= n || t[i][j + 1] >= t[i + 1][j])) { lineas.push(nuevas[j]); existentes.push(false); j++; }
+    if (i < n && j < m && igual(viejas[i], nuevas[j])) { lineas.push(viejas[i]); existentes.push(true); i++; j++; }
+    else if (j < m && (i >= n || t[i][j + 1] > t[i + 1][j])) { lineas.push(nuevas[j]); existentes.push(false); j++; }
     else { lineas.push(viejas[i]); existentes.push(true); i++; }
   }
   return { lineas, existentes };
@@ -128,7 +154,7 @@ async function esperarClic(ruta) {
 
 function guardarTrabajo(t) { const e = M.leerEstados(); if (t) e[TRABAJO] = t; else delete e[TRABAJO]; M.guardarEstados(e); }
 
-async function ejecutarTrabajo(t) {
+async function ejecutarTrabajo(t, sigue) {
   const rutas = t.archivos.map((a) => path.join(t.carpeta, a.ruta));
   // abre todas las pestañas para poder pinchar en ellas
   for (const r of rutas) await prepararDoc(r);
@@ -155,12 +181,35 @@ async function ejecutarTrabajo(t) {
         const e = M.leerEstados(); delete e[ruta]; M.guardarEstados(e);
       }
     }
-    if (!lineas) ({ lineas, existentes } = mezclar(partir(doc.getText()), partir(a.contenido)));
+    if (!lineas) {
+      let nuevo = a.contenido;
+      // en modo por ejercicios el codigo se anade debajo de lo que ya hay
+      if (a.anadir) {
+        const ya = sinFinal(a.original);
+        const k = (l) => l.trim().replace(/'/g, '"').replace(/\s+/g, " ");
+        const viejas = new Set(partir(ya).map(k).filter((x) => x.length > 3));
+        const comunes = partir(a.contenido).filter((x) => viejas.has(k(x))).length;
+        // si repite lo que ya esta (datos del enunciado) se mezcla y solo escribe lo nuevo; si no, va debajo
+        if (comunes >= 2) nuevo = mezclar(partir(ya), partir(a.contenido)).lineas.join("\n");
+        else if (!ya.trim()) nuevo = a.contenido;
+        else {
+          // los import nuevos suben arriba con los demas; el resto va debajo
+          const esImport = (x) => /^(import |from \S+ import )/.test(x);
+          const viejo = partir(ya), nuevas = partir(a.contenido);
+          const imps = nuevas.filter((x) => esImport(x) && !viejas.has(k(x)));
+          const resto = nuevas.filter((x) => !esImport(x));
+          let k = 0;
+          viejo.forEach((x, n) => { if (esImport(x)) k = n + 1; });
+          nuevo = [...viejo.slice(0, k), ...imps, ...viejo.slice(k), "", ...resto].join("\n");
+        }
+      }
+      ({ lineas, existentes } = mezclar(partir(doc.getText()), partir(nuevo)));
+    }
     await M.escribirPlan(doc, lineas.join("\n") + "\n", false, existentes);
     await M.dormir(M.azar(900, 1400));
     guardarTrabajo(t);
   }
-  guardarTrabajo(null);
+  if (!sigue) guardarTrabajo(null);
 }
 
 // atajos: se meten en los atajos del usuario para que no salgan en la ficha de la tienda
@@ -168,20 +217,22 @@ const ATAJOS = [
   { key: "ctrl+alt+d", command: "dracula.resolver", when: "editorTextFocus" },
   { key: "numpad0", command: "dracula.pausa", when: "dracula.escribiendo" },
   { key: "insert", command: "dracula.pausa", when: "dracula.escribiendo" },
-  { key: "numpad_add", command: "dracula.masRapido", when: "dracula.escribiendo" },
-  { key: "numpad_subtract", command: "dracula.masLento", when: "dracula.escribiendo" },
+  { key: "alt+numpad_add", command: "dracula.masRapido", when: "dracula.escribiendo" },
+  { key: "alt+numpad_subtract", command: "dracula.masLento", when: "dracula.escribiendo" },
 ];
 function ponerAtajos(context) {
   try {
     const usuario = path.dirname(path.dirname(context.globalStorageUri.fsPath));
     const ruta = path.join(usuario, "keybindings.json");
     let texto = fs.existsSync(ruta) ? fs.readFileSync(ruta, "utf8") : "[\n]";
-    if (texto.includes("dracula.resolver")) return;
+    const nuevos = ATAJOS.map((a) => "  " + JSON.stringify(a)).join(",\n");
+    if (texto.includes(nuevos)) return;
+    // quita los atajos viejos de dracula (puestos por una version anterior) y pone los de ahora
+    texto = texto.split("\n").filter((l) => !/^\s*\{"key":"[^"]*","command":"dracula\./.test(l)).join("\n").replace(/,(\s*\])\s*$/, "$1");
     const fin = texto.lastIndexOf("]");
     if (fin < 0) return;
     const antes = texto.slice(0, fin).replace(/\s*$/, "");
     const hayAlgo = /\}\s*$/.test(antes) || /\}\s*,?\s*(\/\/[^\n]*\s*)*$/.test(antes) && antes.includes("{");
-    const nuevos = ATAJOS.map((a) => "  " + JSON.stringify(a)).join(",\n");
     texto = antes + (hayAlgo && !/,\s*$/.test(antes) ? "," : "") + "\n" + nuevos + "\n" + texto.slice(fin);
     fs.writeFileSync(ruta, texto);
   } catch (e) {}
@@ -226,7 +277,10 @@ function activate(context) {
     if (editor.selection.isEmpty) {
       if (!pendiente) return;
       ocupado(true);
-      try { await ejecutarTrabajo(pendiente); }
+      try {
+        if (pendiente.local) { await ejecutarTrabajo(pendiente, true); await resolverLocal(path.join(almacen, "modelo"), pendiente.local); }
+        else await ejecutarTrabajo(pendiente);
+      }
       catch (e) { vscode.window.showErrorMessage("Dracula: " + e.message); }
       finally { ocupado(false); }
       return;
@@ -240,16 +294,14 @@ function activate(context) {
       const modo = vscode.workspace.getConfiguration("dracula").get("modo", "auto");
       const dirModelo = path.join(almacen, "modelo");
       let archivos;
-      if (modo === "local" || (modo === "auto" && !(await hayInternet()))) {
-        archivos = await pedirLocal(dirModelo, carpeta, rel, enunciado);
-      } else {
-        try {
-          archivos = await pedirSolucion(carpeta, rel, enunciado);
-        } catch (e) {
-          // si claude falla en automatico, prueba con el modelo local si ya esta
-          if (modo !== "auto" || !L.modeloDescargado(dirModelo)) throw e;
-          archivos = await pedirLocal(dirModelo, carpeta, rel, enunciado);
-        }
+      const local = () => resolverLocal(dirModelo, { carpeta, archivo: rel, ejercicios: L.partirEnunciado(enunciado), siguiente: 0, hechos: {} });
+      if (modo === "local" || (modo === "auto" && !(await hayInternet()))) return await local();
+      try {
+        archivos = await pedirSolucion(carpeta, rel, enunciado);
+      } catch (e) {
+        // si claude falla en automatico, prueba con el modelo local si ya esta
+        if (modo !== "auto" || !L.modeloDescargado(dirModelo)) throw e;
+        return await local();
       }
       const buenos = archivos.filter((a) => a && a.ruta && typeof a.contenido === "string" && !path.relative(carpeta, path.join(carpeta, a.ruta)).startsWith(".."));
       if (!buenos.length) throw new Error("la solucion no trae archivos");

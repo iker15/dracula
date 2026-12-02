@@ -193,7 +193,7 @@ class Documento {
       if (inicioPalabra) cambiarAnimo();
       // autocompletado con ctrl+espacio el 90% de las veces; las palabras muy cortas a mano
       const palabra = inicioPalabra && !lentas[k] && !/^(#|\/\/)/.test(texto.trim()) ? (texto.slice(k).match(/^[A-Za-z_]\w*/) || [""])[0] : "";
-      if (palabra.length >= 5 && Math.random() < 0.9) {
+      if (palabra.length >= 5) {
         let n = 2 + Math.floor(Math.random() * 2);
         for (const l of palabra.slice(0, n)) {
           await this.insertar(i, this.contenido[i].length, l);
@@ -217,6 +217,9 @@ class Documento {
         }
         // si vs code no la sugiere bien, sigue tecleando normal
         if (idx < 0) continue;
+        // si estas mirando otro archivo, no abre el menu alli: teclea normal
+        const activo = vscode.window.activeTextEditor;
+        if (!activo || activo.document.uri.toString() !== this.doc.uri.toString()) continue;
         await dormir(azar(150, 350));
         // abre el menu de sugerencias (ctrl+espacio), baja con flechas hasta la buena
         await vscode.commands.executeCommand("editor.action.triggerSuggest");
