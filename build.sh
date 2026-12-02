@@ -16,5 +16,5 @@ node_modules/@node-llama-cpp/$otro/**
 node_modules/node-llama-cpp/llama/gitRelease.bundle
 node_modules/node-llama-cpp/templates/**
 IGN
-  npx -y @vscode/vsce package --target $t --allow-missing-repository --skip-license -o dracula-$t.vsix
+  npx -y @vscode/vsce package --target $t --allow-missing-repository -o dracula-$t.vsix
 done
