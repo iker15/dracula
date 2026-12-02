@@ -1,9 +1,9 @@
 {
-  "name": "dracula-view",
-  "displayName": "Dracula View",
-  "description": "Selecciona un enunciado y Dracula lo resuelve escribiendo poco a poco",
-  "version": "0.2.1",
-  "publisher": "iker",
+  "name": "draculaview",
+  "displayName": "DraculaView",
+  "description": "Dracula",
+  "version": "0.2.3",
+  "publisher": "draculaview",
   "engines": {
     "vscode": "^1.80.0"
   },
@@ -11,78 +11,9 @@
   "activationEvents": [
     "onStartupFinished"
   ],
-  "contributes": {
-    "commands": [
-      {
-        "command": "dracula.resolver",
-        "title": "Dracula: resolver enunciado"
-      },
-      {
-        "command": "dracula.pausa",
-        "title": "Dracula: pausar/seguir"
-      },
-      {
-        "command": "dracula.masRapido",
-        "title": "Dracula: mas rapido"
-      },
-      {
-        "command": "dracula.masLento",
-        "title": "Dracula: mas lento"
-      },
-      {
-        "command": "dracula.descargarModelo",
-        "title": "Dracula: descargar modelo (para usar sin internet)"
-      }
-    ],
-    "keybindings": [
-      {
-        "command": "dracula.resolver",
-        "key": "ctrl+alt+d",
-        "when": "editorTextFocus"
-      },
-      {
-        "command": "dracula.pausa",
-        "key": "numpad0",
-        "when": "dracula.escribiendo"
-      },
-      {
-        "command": "dracula.pausa",
-        "key": "insert",
-        "when": "dracula.escribiendo"
-      },
-      {
-        "command": "dracula.masRapido",
-        "key": "numpad_add",
-        "when": "dracula.escribiendo"
-      },
-      {
-        "command": "dracula.masLento",
-        "key": "numpad_subtract",
-        "when": "dracula.escribiendo"
-      }
-    ],
-    "configuration": {
-      "title": "Dracula",
-      "properties": {
-        "dracula.modo": {
-          "type": "string",
-          "enum": [
-            "auto",
-            "claude",
-            "local"
-          ],
-          "default": "auto",
-          "description": "auto: Claude si hay internet, modelo local si no"
-        }
-      }
-    }
-  },
+  "contributes": {},
   "dependencies": {
     "node-llama-cpp": "^3.22.4"
   },
-  "license": "MIT",
-  "repository": {
-    "type": "git",
-    "url": "https://github.com/iker15/dracula"
-  }
+  "license": "MIT"
 }

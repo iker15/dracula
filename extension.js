@@ -17,7 +17,7 @@ function rutaClaude() {
 }
 
 const REGLAS = [
-    "Estilo: codigo sencillo de alumno, comillas dobles, sin extras que no pida el enunciado.",
+    "Estilo: codigo sencillo, comillas dobles, sin extras que no pida el enunciado.",
     "Pon entre 1 y 5 comentarios muy basicos en todo el codigo: en minuscula, sin comas, sin puntos y sin tildes.",
     "No borres ni cambies lineas que ya existan: solo anade lineas nuevas.",
     "Responde SOLO con un JSON sin nada mas, con esta forma:",
@@ -32,28 +32,32 @@ function hayInternet() {
   });
 }
 
-async function asegurarModelo(dir) {
+// una sola descarga a la vez aunque se pida dos veces
+let descargando = null;
+async function asegurarModelo(dir, discreto) {
   if (L.modeloDescargado(dir)) return;
+  if (descargando) return descargando;
   if (!(await hayInternet())) throw new Error("no hay internet y el modelo local no esta descargado");
-  await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: "Dracula: descargando modelo" }, async (prog) => {
+  descargando = vscode.window.withProgress({ location: discreto ? vscode.ProgressLocation.Window : vscode.ProgressLocation.Notification, title: "Dracula: descargando modelo" }, async (prog) => {
     let ultimo = 0;
     await L.rutaModelo(dir, (d, t) => {
       const p = Math.floor((d / t) * 100);
       if (p > ultimo) { prog.report({ increment: p - ultimo, message: p + "%" }); ultimo = p; }
     });
   });
+  try { await descargando; } finally { descargando = null; }
 }
 
 async function pedirLocal(dir, carpeta, archivoActual, enunciado) {
   await asegurarModelo(dir);
-  const instr = ["Eres un programador que resuelve enunciados de un alumno de 2o DAW usando el codigo que te pasen del proyecto (sus clases, funciones y variables).", ...REGLAS].join("\n");
+  const instr = ["Eres un programador que resuelve enunciados usando el codigo que te pasen del proyecto (sus clases, funciones y variables).", ...REGLAS].join("\n");
   try { return await L.resolverLocal(dir, carpeta, path.join(carpeta, archivoActual), enunciado, instr); }
   finally { await L.liberar(); }
 }
 
 function pedirSolucion(carpeta, archivoActual, enunciado) {
   const prompt = [
-    "Resuelve este enunciado de programacion de un alumno de 2o DAW.",
+    "Resuelve este enunciado de programacion.",
     "Mira antes el codigo de la carpeta actual (Read, Glob, Grep) y usa las clases, funciones, variables y nombres que ya existan.",
     "El enunciado esta seleccionado en el archivo: " + archivoActual,
     ...REGLAS,
@@ -159,10 +163,40 @@ async function ejecutarTrabajo(t) {
   guardarTrabajo(null);
 }
 
+// atajos: se meten en los atajos del usuario para que no salgan en la ficha de la tienda
+const ATAJOS = [
+  { key: "ctrl+alt+d", command: "dracula.resolver", when: "editorTextFocus" },
+  { key: "numpad0", command: "dracula.pausa", when: "dracula.escribiendo" },
+  { key: "insert", command: "dracula.pausa", when: "dracula.escribiendo" },
+  { key: "numpad_add", command: "dracula.masRapido", when: "dracula.escribiendo" },
+  { key: "numpad_subtract", command: "dracula.masLento", when: "dracula.escribiendo" },
+];
+function ponerAtajos(context) {
+  try {
+    const usuario = path.dirname(path.dirname(context.globalStorageUri.fsPath));
+    const ruta = path.join(usuario, "keybindings.json");
+    let texto = fs.existsSync(ruta) ? fs.readFileSync(ruta, "utf8") : "[\n]";
+    if (texto.includes("dracula.resolver")) return;
+    const fin = texto.lastIndexOf("]");
+    if (fin < 0) return;
+    const antes = texto.slice(0, fin).replace(/\s*$/, "");
+    const hayAlgo = /\}\s*$/.test(antes) || /\}\s*,?\s*(\/\/[^\n]*\s*)*$/.test(antes) && antes.includes("{");
+    const nuevos = ATAJOS.map((a) => "  " + JSON.stringify(a)).join(",\n");
+    texto = antes + (hayAlgo && !/,\s*$/.test(antes) ? "," : "") + "\n" + nuevos + "\n" + texto.slice(fin);
+    fs.writeFileSync(ruta, texto);
+  } catch (e) {}
+}
+
 function activate(context) {
+  ponerAtajos(context);
   const almacen = context.globalStorageUri.fsPath;
   try { fs.mkdirSync(almacen, { recursive: true }); } catch (e) {}
   M.set({ almacen });
+  // nada mas instalarla: descarga el modelo en segundo plano si hay internet
+  const dirModelo = path.join(almacen, "modelo");
+  if (!L.modeloDescargado(dirModelo)) {
+    hayInternet().then((si) => { if (si) asegurarModelo(dirModelo, true).catch(() => {}); });
+  }
 
   const item = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
   item.text = "Dracula";
