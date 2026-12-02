@@ -50,14 +50,16 @@ function leerContexto(carpeta, archivoActual) {
 
 async function resolverLocal(dir, carpeta, archivoActual, enunciado, instrucciones) {
   const { getLlama, LlamaChatSession } = await lib();
-  if (!llama) llama = await getLlama();
+  if (!llama) llama = await getLlama({ gpu: false });
+  if (process.env.DRACULA_DEBUG) console.log("gpu:", llama.gpu);
   if (!modelo) modelo = await llama.loadModel({ modelPath: await rutaModelo(dir) });
   const contexto = await modelo.createContext({ contextSize: { max: 16384 } });
   try {
     const sesion = new LlamaChatSession({ contextSequence: contexto.getSequence(), systemPrompt: instrucciones });
     const gramatica = await llama.createGrammarForJsonSchema({
       type: "object",
-      properties: { archivos: { type: "array", items: { type: "object", properties: { ruta: { type: "string" }, contenido: { type: "string" } } } } },
+      properties: { archivos: { type: "array", minItems: 1, items: { type: "object", properties: { ruta: { type: "string" }, contenido: { type: "string" } }, required: ["ruta", "contenido"] } } },
+      required: ["archivos"],
     });
     const codigo = leerContexto(carpeta, archivoActual);
     const pregunta = (codigo ? "CODIGO DEL PROYECTO:\n" + codigo + "\n\n" : "") + "El enunciado esta en: " + path.relative(carpeta, archivoActual) + "\n\nENUNCIADO:\n" + enunciado;
