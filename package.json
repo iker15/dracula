@@ -1,8 +1,8 @@
 {
-  "name": "dracula",
-  "displayName": "Dracula",
+  "name": "dracula-view",
+  "displayName": "Dracula View",
   "description": "Selecciona un enunciado y Dracula lo resuelve escribiendo poco a poco",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "publisher": "iker",
   "engines": {
     "vscode": "^1.80.0"

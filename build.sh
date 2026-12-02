@@ -15,6 +15,13 @@ node_modules/@node-llama-cpp/*-vulkan/**
 node_modules/@node-llama-cpp/$otro/**
 node_modules/node-llama-cpp/llama/gitRelease.bundle
 node_modules/node-llama-cpp/templates/**
+**/*.map
+**/*.d.ts
+**/*.lib
+**/yarn.lock
+**/README.md
+**/CHANGELOG.md
+node_modules/@node-llama-cpp/*/bins/*/ggml-cpu-{sapphirerapids,cannonlake,skylakex,cooperlake,icelake,cascadelake,ivybridge,piledriver,sandybridge}.*
 IGN
   npx -y @vscode/vsce package --target $t --allow-missing-repository -o dracula-$t.vsix
 done
