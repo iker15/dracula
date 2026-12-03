@@ -192,26 +192,45 @@ class Documento {
     this.propias++;
     try { await vscode.workspace.applyEdit(we); } finally { this.propias--; }
   }
-  // baja (o sube) poco a poco hasta la linea, como con la flecha, en vez de saltar de golpe
-  async acercar(linea) {
+  // va poco a poco hasta la posicion, como con las flechas: primero arriba/abajo y luego a los lados
+  // el ritmo no es lineal: arranca y frena mas despacio, a veces deja la tecla pulsada (rafaga) y a veces duda
+  async acercar(pos) {
     const ed = this.editor;
     if (!ed) return;
-    let actual = ed.selection.active.line;
-    if (Math.abs(linea - actual) <= 1) return;
-    const paso = linea > actual ? 1 : -1;
-    while (actual !== linea) {
-      actual += paso;
-      const p = new vscode.Position(actual, 0);
+    const mover = async (desde, hasta, poner) => {
+      const n = Math.abs(hasta - desde);
+      if (n <= 1) return;
+      const paso = hasta > desde ? 1 : -1;
+      let rafaga = 0;
+      for (let j = 1; j <= n; j++) {
+        poner(desde + paso * j);
+        const t = j / n;
+        let ms = azar(30, 55) * (0.55 + 0.9 * (1 - Math.sin(Math.PI * t)));
+        if (rafaga > 0) { rafaga--; ms = azar(14, 24); }
+        else if (n > 6 && Math.random() < 0.12) rafaga = Math.floor(azar(3, 9));
+        else if (Math.random() < 0.05) ms += azar(120, 320);
+        await dormir(ms);
+      }
+    };
+    const inicio = ed.selection.active;
+    await mover(inicio.line, pos.line, (l) => {
+      const p = new vscode.Position(l, Math.min(inicio.character, this.doc.lineAt(Math.min(l, this.doc.lineCount - 1)).text.length));
       ed.selection = new vscode.Selection(p, p);
       ed.revealRange(new vscode.Range(p, p), vscode.TextEditorRevealType.Default);
-      await dormir(azar(35, 70));
+    });
+    const ahora = ed.selection.active;
+    if (ahora.line === pos.line) {
+      await mover(ahora.character, pos.character, (c) => {
+        const p = new vscode.Position(pos.line, c);
+        ed.selection = new vscode.Selection(p, p);
+      });
     }
   }
   async insertar(i, col, texto) {
     reanudando = false;
     const o = this.offset(i, col);
     const pos = this.doc.positionAt(o);
-    await this.acercar(pos.line);
+    await this.acercar(pos);
     const we = new vscode.WorkspaceEdit();
     we.insert(this.doc.uri, pos, texto);
     await this.aplicar(we);
