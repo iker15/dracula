@@ -132,6 +132,13 @@ function retardoLetra(sig, anterior, lenta, rapida = 1) {
   else k = "simbolo";
   const f = k === "espacio" || k === "simbolo" ? 1 : rapida;
   let t = lognormal(PERFIL.ms[k], PERFIL.sigma) * pulso() * f;
+  // teclado espanol: los simbolos con mayus tardan mas y los de altgr mas todavia
+  if (k === "simbolo") {
+    if (/[\\|@#~€¬\[\]{}]/.test(sig)) t *= 1.7;
+    else if (/[!"·$%&/()=?¿ª^*¨;:>]/.test(sig)) t *= 1.35;
+  }
+  // despues de un simbolo cuesta un poco volver a las letras
+  if (anterior && /[^\w\sñáéíóú]/i.test(anterior) && k !== "simbolo") t *= 1.25;
   // strings de formato ("%Y-%m-%d", f"{x}"): mirar bien lo que se escribe
   if (lenta && sig !== "\"" && sig !== "'") t += lognormal(170, 0.35);
   return t;
