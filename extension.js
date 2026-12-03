@@ -216,6 +216,11 @@ const ATAJOS = [
   { key: "insert", command: "dracula.pausa", when: "dracula.escribiendo" },
   { key: "alt+numpad_add", command: "dracula.masRapido", when: "dracula.escribiendo" },
   { key: "alt+numpad_subtract", command: "dracula.masLento", when: "dracula.escribiendo" },
+  // + y - de la fila normal (teclado espanol: + esta en BracketRight y - en Slash)
+  { key: "alt+[BracketRight]", command: "dracula.masRapido", when: "dracula.escribiendo" },
+  { key: "alt+[Slash]", command: "dracula.masLento", when: "dracula.escribiendo" },
+  { key: "alt+[Equal]", command: "dracula.masRapido", when: "dracula.escribiendo" },
+  { key: "alt+[Minus]", command: "dracula.masLento", when: "dracula.escribiendo" },
   // mientras escribe (y no esta en pausa) estas teclas no hacen nada; las letras se bloquean aparte con el comando type
   ...["backspace", "delete", "enter", "tab", "shift+tab", "escape", "space", "up", "down", "left", "right", "home", "end", "pageup", "pagedown",
     "ctrl+backspace", "ctrl+delete", "ctrl+enter", "ctrl+shift+enter", "shift+enter", "ctrl+v", "ctrl+shift+v", "ctrl+x", "ctrl+z", "ctrl+y", "ctrl+shift+z",
@@ -248,6 +253,9 @@ function activate(context) {
   try { fs.mkdirSync(almacen, { recursive: true }); } catch (e) {}
   M.set({ almacen });
   dirErrores = almacen;
+  // si vs code se cayo mientras escribia, el teclado se quedaria bloqueado: al arrancar se desbloquea
+  vscode.commands.executeCommand("setContext", "dracula.escribiendo", false);
+  vscode.commands.executeCommand("setContext", "dracula.pausado", false);
   // nada mas instalarla: descarga el modelo en segundo plano si hay internet
   const dirModelo = path.join(almacen, "modelo");
   if (!L.modeloDescargado(dirModelo)) {

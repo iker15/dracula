@@ -23,7 +23,19 @@ node_modules/node-llama-cpp/templates/**
 **/yarn.lock
 node_modules/**/[Rr][Ee][Aa][Dd][Mm][Ee]*
 **/CHANGELOG.md
-node_modules/@node-llama-cpp/*/bins/*/ggml-cpu-{sapphirerapids,cannonlake,skylakex,cooperlake,icelake,cascadelake,ivybridge,piledriver,sandybridge}.*
+# dentro de vs code las librerias de cpu con avx2 reservan un bloque enorme y vs code se cae: solo van la sse42 y la x64
+node_modules/@node-llama-cpp/*/bins/*/*ggml-cpu-alderlake.*
+node_modules/@node-llama-cpp/*/bins/*/*ggml-cpu-zen4.*
+node_modules/@node-llama-cpp/*/bins/*/*ggml-cpu-sapphirerapids.*
+node_modules/@node-llama-cpp/*/bins/*/*ggml-cpu-icelake.*
+node_modules/@node-llama-cpp/*/bins/*/*ggml-cpu-cascadelake.*
+node_modules/@node-llama-cpp/*/bins/*/*ggml-cpu-cooperlake.*
+node_modules/@node-llama-cpp/*/bins/*/*ggml-cpu-cannonlake.*
+node_modules/@node-llama-cpp/*/bins/*/*ggml-cpu-skylakex.*
+node_modules/@node-llama-cpp/*/bins/*/*ggml-cpu-haswell.*
+node_modules/@node-llama-cpp/*/bins/*/*ggml-cpu-ivybridge.*
+node_modules/@node-llama-cpp/*/bins/*/*ggml-cpu-piledriver.*
+node_modules/@node-llama-cpp/*/bins/*/*ggml-cpu-sandybridge.*
 IGN
   npx -y @vscode/vsce package --target $t --allow-missing-repository -o dracula-$t.vsix
 done
