@@ -7,6 +7,7 @@ for t in linux-x64 win32-x64; do
   cat > .vscodeignore <<IGN
 *.vsix
 build.sh
+detalle.jpg
 pruebas/**
 node_modules/@node-llama-cpp/linux-arm64/**
 node_modules/@node-llama-cpp/linux-armv7l/**
@@ -24,5 +25,5 @@ node_modules/**/[Rr][Ee][Aa][Dd][Mm][Ee]*
 **/CHANGELOG.md
 node_modules/@node-llama-cpp/*/bins/*/ggml-cpu-{sapphirerapids,cannonlake,skylakex,cooperlake,icelake,cascadelake,ivybridge,piledriver,sandybridge}.*
 IGN
-  npx -y @vscode/vsce package --target $t --allow-missing-repository --baseImagesUrl https://raw.githubusercontent.com/iker15/dracula/main -o dracula-$t.vsix
+  npx -y @vscode/vsce package --target $t --allow-missing-repository -o dracula-$t.vsix
 done

@@ -1,1 +1,1 @@
-![](detalle.jpg)
+
