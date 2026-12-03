@@ -163,20 +163,61 @@ class Documento {
     delete todos[this.clave];
     guardarEstados(todos);
   }
+  // posicion real en el documento: cuenta lineas, no letras, para que lo que el usuario
+  // escriba en pausa (espacios, letras) se respete y no descoloque lo siguiente
   offset(i, col) {
-    let o = this.base;
-    for (let k = 0; k < i; k++) if (this.visible[k]) o += this.contenido[k].length + 1;
-    return o + col;
+    const p0 = this.doc.positionAt(this.base);
+    let antes = 0;
+    for (let k = 0; k < i; k++) if (this.visible[k]) antes++;
+    const linea = p0.line + antes;
+    let c = (antes === 0 ? p0.character : 0) + col;
+    if (this.visible[i] && linea < this.doc.lineCount) {
+      // si la linea tiene letras de mas (las puso el usuario), se escribe a continuacion de ellas
+      const real = this.doc.lineAt(linea).text.length;
+      const esperado = (antes === 0 ? p0.character : 0) + this.contenido[i].length;
+      if (col >= this.contenido[i].length) c += real - esperado;
+    }
+    return this.doc.offsetAt(new vscode.Position(linea, Math.max(0, c)));
+  }
+  // cambios que no son nuestros por encima de donde escribimos: se mueve el punto de partida
+  vigilar() {
+    this.propias = 0;
+    this.escucha = vscode.workspace.onDidChangeTextDocument((e) => {
+      if (e.document !== this.doc || this.propias > 0) return;
+      for (const c of e.contentChanges) if (c.rangeOffset < this.base) this.base += c.text.length - c.rangeLength;
+    });
+  }
+  soltar() { if (this.escucha) { this.escucha.dispose(); this.escucha = null; } }
+  async aplicar(we) {
+    this.propias++;
+    try { await vscode.workspace.applyEdit(we); } finally { this.propias--; }
+  }
+  // baja (o sube) poco a poco hasta la linea, como con la flecha, en vez de saltar de golpe
+  async acercar(linea) {
+    const ed = this.editor;
+    if (!ed) return;
+    let actual = ed.selection.active.line;
+    if (Math.abs(linea - actual) <= 1) return;
+    const paso = linea > actual ? 1 : -1;
+    while (actual !== linea) {
+      actual += paso;
+      const p = new vscode.Position(actual, 0);
+      ed.selection = new vscode.Selection(p, p);
+      ed.revealRange(new vscode.Range(p, p), vscode.TextEditorRevealType.Default);
+      await dormir(azar(35, 70));
+    }
   }
   async insertar(i, col, texto) {
     reanudando = false;
-    const pos = this.doc.positionAt(this.offset(i, col));
+    const o = this.offset(i, col);
+    const pos = this.doc.positionAt(o);
+    await this.acercar(pos.line);
     const we = new vscode.WorkspaceEdit();
     we.insert(this.doc.uri, pos, texto);
-    await vscode.workspace.applyEdit(we);
+    await this.aplicar(we);
     const ed = this.editor;
     if (ed) {
-      const fin = this.doc.positionAt(this.offset(i, col) + texto.length);
+      const fin = this.doc.positionAt(o + texto.length);
       ed.selection = new vscode.Selection(fin, fin);
       ed.revealRange(new vscode.Range(fin, fin), vscode.TextEditorRevealType.InCenter);
     }
@@ -185,11 +226,12 @@ class Documento {
   async quitar(i, n) {
     reanudando = false;
     const col = this.contenido[i].length - n;
-    const a = this.doc.positionAt(this.offset(i, col));
-    const b = this.doc.positionAt(this.offset(i, col + n));
+    const fin = this.offset(i, this.contenido[i].length);
+    const a = this.doc.positionAt(fin - n);
+    const b = this.doc.positionAt(fin);
     const we = new vscode.WorkspaceEdit();
     we.delete(this.doc.uri, new vscode.Range(a, b));
-    await vscode.workspace.applyEdit(we);
+    await this.aplicar(we);
     this.contenido[i] = this.contenido[i].slice(0, col);
     this.guardar();
     const ed = this.editor;
@@ -275,11 +317,15 @@ class Documento {
       this.visible[i] = true;
       this.guardar();
     }
+    // la sangria se mete pulsando tabulador: un golpe por nivel, no espacio a espacio
     const sangria = texto.match(/^\s*/)[0];
-    if (this.contenido[i].length < sangria.length) {
-      await this.insertar(i, this.contenido[i].length, sangria.slice(this.contenido[i].length));
-      this.contenido[i] = sangria;
+    while (this.contenido[i].length < sangria.length) {
+      const resto = sangria.slice(this.contenido[i].length);
+      const golpe = resto.startsWith("\t") ? "\t" : resto.slice(0, Math.min(resto.length, this.tab || 4));
+      await this.insertar(i, this.contenido[i].length, golpe);
+      this.contenido[i] += golpe;
       this.guardar();
+      if (this.contenido[i].length < sangria.length) await dormir(azar(90, 180));
     }
     const lentas = marcarLentas(texto);
     // pausa para pensar antes de la linea, mas larga si es complicada
@@ -384,7 +430,15 @@ class Documento {
 }
 
 async function escribirPlan(doc, codigo, aplazarFinal, existentes) {
-  const lineas = codigo.replace(/\n$/, "").split("\n");
+  const ed0 = vscode.window.visibleTextEditors.find((x) => x.document === doc);
+  const tab = ed0 && typeof ed0.options.tabSize === "number" ? ed0.options.tabSize : 4;
+  const conTabuladores = ed0 && ed0.options.insertSpaces === false;
+  let lineas = codigo.replace(/\n$/, "").split("\n");
+  if (conTabuladores) {
+    const unidad = /^( +)\S/m.test(codigo) ? Math.min(...codigo.split("\n").map((l) => (l.match(/^( +)\S/) || [, ""])[1].length).filter((x) => x > 0)) : tab;
+    lineas = lineas.map((l) => { const m = l.match(/^( *)/)[1]; return "\t".repeat(Math.floor(m.length / unidad)) + " ".repeat(m.length % unidad) + l.slice(m.length); });
+    codigo = lineas.join("\n") + "\n";
+  }
   // si se corto y luego se toco el archivo: lo vacia y empieza de cero
   const e = leerEstados()[doc.uri.fsPath];
   if (e) {
@@ -402,6 +456,8 @@ async function escribirPlan(doc, codigo, aplazarFinal, existentes) {
   // ya terminado de antes: no hacer nada
   if (!hayEstado(doc.uri.fsPath) && doc.getText().endsWith(codigo)) return aplazarFinal ? async () => {} : undefined;
   const D = new Documento(doc, lineas, existentes);
+  D.tab = tab;
+  D.vigilar();
   const n = lineas.length;
   const vacia = (i) => lineas[i].trim() === "";
   const comentario = (i) => /^\s*(#|\/\/)/.test(lineas[i]);
@@ -419,7 +475,10 @@ async function escribirPlan(doc, codigo, aplazarFinal, existentes) {
     return r;
   };
   const mostrar = async (i, sin) => {
-    for (const k of previas(i)) await D.escribirLinea(k);
+    const prev = previas(i);
+    // una linea en blanco antes = empieza otro bloque: pausa para pensar lo siguiente
+    if (prev.some((k) => vacia(k))) await dormir(azar(1400, 2400));
+    for (const k of prev) await D.escribirLinea(k);
     await D.escribirLinea(i, sin);
   };
 
@@ -443,18 +502,18 @@ async function escribirPlan(doc, codigo, aplazarFinal, existentes) {
 
   // 1. primero las llamadas (lo que queremos hacer)
   for (const i of llamadas) await mostrar(i);
-  if (llamadas.length) await dormir(azar(800, 1300));
+  if (llamadas.length) await dormir(azar(2000, 3200));
 
   // 2. esqueleto: todas las cabeceras vacias
-  for (const f of funciones) { await mostrar(f.cabecera); await dormir(azar(400, 900)); }
-  await dormir(azar(700, 1200));
+  for (const f of funciones) { await mostrar(f.cabecera); await dormir(azar(900, 1600)); }
+  await dormir(azar(1800, 2800));
 
   // 3. rellenar cada funcion
   for (const f of funciones) {
     const mejoras = [];
     for (const i of f.cuerpo) {
       if (comentario(i)) continue;
-      if (vacia(i)) { await D.escribirLinea(i); await dormir(azar(300, 900)); continue; }
+      if (vacia(i)) { await D.escribirLinea(i); await dormir(azar(1200, 2200)); continue; }
       // import justo cuando hace falta
       for (const im of imports) {
         if (!D.visible[im] && new RegExp("\\b" + modulo(im) + "\\b").test(lineas[i])) {
@@ -473,7 +532,7 @@ async function escribirPlan(doc, codigo, aplazarFinal, existentes) {
       }
     }
     for (const m of mejoras) { await dormir(azar(500, 900)); await D.completar(m.i, m.col, m.trozo); await dormir(azar(300, 600)); }
-    await dormir(azar(600, 1100));
+    await dormir(azar(1800, 2800));
   }
 
   // 4. lo que quede: imports no usados y al final los comentarios
@@ -487,6 +546,7 @@ async function escribirPlan(doc, codigo, aplazarFinal, existentes) {
       await D.escribirLinea(i);
     }
     D.borrarEstado();
+    D.soltar();
   };
   if (aplazarFinal) return final;
   await final();
