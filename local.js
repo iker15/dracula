@@ -91,6 +91,33 @@ function limpiarCodigo(t) {
 const quitarTildes = (t) => t.normalize("NFD").replace(/[̀-ͯ]/g, "");
 const clave = (l) => l.trim().replace(/'/g, '"').replace(/\s+/g, " ");
 
+// parte el codigo en bloques de primer nivel (def/for/if con su cuerpo); las lineas en blanco dentro de un cuerpo van con el
+function bloquesDe(lineas) {
+  const bloques = [];
+  let abiertos = 0;
+  for (let i = 0; i < lineas.length; i++) {
+    const l = lineas[i];
+    const sinTexto = l.replace(/(["'])(?:\\.|(?!\1).)*\1/g, "").replace(/#.*$/, "");
+    const antes = abiertos;
+    abiertos = Math.max(0, abiertos + (sinTexto.match(/[([{]/g) || []).length - (sinTexto.match(/[)\]}]/g) || []).length);
+    if (antes > 0 && bloques.length) { bloques[bloques.length - 1].push(l); continue; }
+    let dentro = /^\s+\S/.test(l);
+    if (!l.trim()) { let j = i + 1; while (j < lineas.length && !lineas[j].trim()) j++; dentro = j < lineas.length && /^\s+\S/.test(lineas[j]); }
+    if (bloques.length && dentro) bloques[bloques.length - 1].push(l);
+    else bloques.push([l]);
+  }
+  return bloques;
+}
+
+// una asignacion de datos fijos (lista, array, diccionario, numero, texto): repetirla sobra; si calcula algo, no
+function esDatoFijo(t) {
+  const m = t.match(/^\w+\s*=\s*([\s\S]*)$/);
+  if (!m) return false;
+  const v = m[1].trim();
+  if (/^(np\.array|pd\.DataFrame|pd\.Series)\(\s*[\[{]/.test(v)) return true;
+  return /^[\[{"'\d-]/.test(v) && !/\b\w+\s*\(/.test(v.replace(/^(np\.array|pd\.DataFrame)\(/, ""));
+}
+
 function pulirPython(codigo, enunciado, existente) {
   let lineas = codigo.split("\n");
   const enun = clave(enunciado).toLowerCase();
@@ -132,19 +159,15 @@ function pulirPython(codigo, enunciado, existente) {
 
   // codigo repetido: si el modelo escribe dos veces el mismo bloque (bucle, if, def) o la misma asignacion, se queda el primero
   {
-    const bloques = [];
-    for (const l of lineas) {
-      if (bloques.length && (/^\s+\S/.test(l) || (!l.trim() && false))) bloques[bloques.length - 1].push(l);
-      else bloques.push([l]);
-    }
-    const vistos = new Set();
+    const bloques = bloquesDe(lineas);
+    const vistos = new Set(bloquesDe(existente.split("\n")).map((b) => b.map((l) => l.trimEnd()).join("\n").trim()).filter((t) => t && !/^(#|print\(|plt\.show)/.test(t)));
     const fuera = new Set();
     bloques.forEach((b, i) => {
       const cab = b[0];
       const texto = b.map((l) => l.trimEnd()).join("\n").trim();
       if (!texto) return;
       const asig = cab.match(/^(\w+)\s*=(?!=)(.*)$/);
-      const repetible = b.length > 1 || (asig && !new RegExp("\\b" + asig[1] + "\\b").test(asig[2]));
+      const repetible = (b.length > 1 && !asig) || (asig && esDatoFijo(texto));
       if (repetible && vistos.has(texto)) {
         fuera.add(i);
         // un print de titulo justo encima del bloque repetido tambien sobra
@@ -269,17 +292,23 @@ function indiceHecho(hechos) {
 }
 
 // arreglos entre archivos: funciones repetidas, imports al archivo equivocado y variables que pisan funciones
-function arreglarEntreArchivos(ruta, codigo, existente, definidas, duenos) {
+function arreglarEntreArchivos(ruta, codigo, existente, definidas, duenos, otrosArchivos, enunciado) {
   if (!ruta.endsWith(".py")) return codigo;
   const yaAqui = funcionesDe(existente);
   // bloques de primer nivel
-  const bloques = [];
-  for (const l of codigo.split("\n")) {
-    if (bloques.length && /^\s+\S/.test(l)) bloques[bloques.length - 1].push(l);
-    else bloques.push([l]);
-  }
+  const bloques = bloquesDe(codigo.split("\n"));
+  // variables de arriba que ya estaban en el archivo con el mismo valor: no se vuelven a escribir
+  const textoBloque = (b) => b.map((l) => l.trimEnd()).join("\n").trim();
+  const yaBloques = new Set([existente, ...Object.values(otrosArchivos || {})].flatMap((c) => bloquesDe(c.split("\n")).map(textoBloque)).filter((t) => esDatoFijo(t)));
+  // lo que el enunciado pide en este archivo: si solo son funciones, el codigo suelto de arriba sobra
+  const nombreArchivo = ruta.split("/").pop();
+  const pedido = (enunciado || "").split(/\r?\n/).filter((l) => l.includes(nombreArchivo)).join(" ");
+  const soloFunciones = !/(^|\/)main\.py$/.test(ruta) && /funci[oó]n/i.test(pedido) && !/(crea|define)[^.]*(lista|array|variable|diccionario|dataframe)\b/i.test(pedido);
   const vistas = new Set();
   const quedan = bloques.filter((b) => {
+    const t = textoBloque(b);
+    if (yaBloques.has(t)) return false;
+    if (soloFunciones && t && !/^(def |class |import |from |@|#)/.test(t)) return false;
     const m = b[0].match(/^def\s+(\w+)\s*\(/);
     if (!m) return true;
     const n = m[1];
@@ -304,6 +333,37 @@ function arreglarEntreArchivos(ruta, codigo, existente, definidas, duenos) {
     }
     return Object.entries(grupos).map(([mod, ns]) => "from " + mod + " import " + ns.join(", "));
   });
+  const propio = ruta.replace(/\.py$/, "").replace(/\//g, ".");
+  lineas = lineas.filter((l) => !new RegExp("^from\\s+" + propio.replace(/[.]/g, "\\.") + "\\s+import\\b").test(l));
+  const todoTexto = lineas.join("\n") + "\n" + existente;
+  for (const [alias, imp] of [["sns", "import seaborn as sns"], ["plt", "import matplotlib.pyplot as plt"], ["np", "import numpy as np"], ["pd", "import pandas as pd"]]) {
+    if (new RegExp("\\b" + alias + "\\.\\w").test(lineas.join("\n")) && !todoTexto.includes(imp)) lineas.unshift(imp);
+  }
+  const impVistos = new Set(existente.split("\n").filter((l) => /^(import|from)\s/.test(l)).map((l) => l.trim()));
+  lineas = lineas.filter((l) => { if (!/^(import|from)\s/.test(l)) return true; if (impVistos.has(l.trim())) return false; impVistos.add(l.trim()); return true; });
+  // funciones de otros archivos que se usan sin importarlas: se importan
+  const cuerpo = lineas.join("\n");
+  const faltan = {};
+  for (const [n, r] of Object.entries(definidas)) {
+    if (r === ruta || !new RegExp("\\b" + n + "\\s*\\(").test(cuerpo)) continue;
+    if (new RegExp("^def\\s+" + n + "\\b", "m").test(cuerpo + "\n" + existente)) continue;
+    if (new RegExp("^from\\s+\\S+\\s+import\\s+.*\\b" + n + "\\b", "m").test(cuerpo + "\n" + existente)) continue;
+    const mod = (duenos[n] || r).replace(/\.py$/, "").replace(/\//g, ".");
+    (faltan[mod] = faltan[mod] || []).push(n);
+  }
+  // variables de arriba de otros archivos que se usan aqui sin definirlas ni importarlas: se importan de su archivo
+  for (const [r, c] of Object.entries(otrosArchivos || {})) {
+    if (!r.endsWith(".py") || /(^|\/)main\.py$/.test(r)) continue;
+    const mod = r.replace(/\.py$/, "").replace(/\//g, ".");
+    for (const m of c.matchAll(/^([a-z_]\w*)\s*=[^=]/gm)) {
+      const n = m[1];
+      if (!new RegExp("\\b" + n + "\\b").test(cuerpo)) continue;
+      if (new RegExp("^" + n + "\\s*=[^=]", "m").test(cuerpo + "\n" + existente)) continue;
+      if (new RegExp("^from\\s+\\S+\\s+import\\s+.*\\b" + n + "\\b", "m").test(cuerpo + "\n" + existente)) continue;
+      if (!(faltan[mod] || []).includes(n)) (faltan[mod] = faltan[mod] || []).push(n);
+    }
+  }
+  for (const [mod, ns] of Object.entries(faltan)) lineas.unshift("from " + mod + " import " + ns.join(", "));
   // una variable que se llama igual que una funcion la pisa: se renombra
   const funciones = new Set([...Object.keys(definidas), ...Object.keys(funcionesDe(lineas.join("\n")))]);
   for (let i = 0; i < lineas.length; i++) {
@@ -338,6 +398,11 @@ async function resolverEjercicio(dir, carpeta, archivoActual, ejercicio, reglas,
   let rutas = [actual];
   const nombres = ejercicio.match(/[\w\-\/]+\.(py|js|ts|php|java|html|css|txt|json|c|cpp|h)\b/gi) || [];
   const hechosCodigo = Object.keys(hechos).filter((r) => !/\.(txt|md)$/i.test(r));
+  const nombrados = [...new Set(nombres.map(normal).filter((r) => r !== actual && !/\.(txt|md|json)$/i.test(r)))];
+  if ((nombrados.length > 1 || (nombrados.length === 1 && hechosCodigo.length)) && !/[├└]/.test(ejercicio) && !/paquete|carpeta|estructura/i.test(ejercicio)) {
+    const ultimoMain = nombrados.filter((r) => /(^|\/)main\.py$/.test(r));
+    rutas = [...nombrados.filter((r) => !ultimoMain.includes(r)), ...ultimoMain];
+  } else
   if (nombres.length > 1 || hechosCodigo.length > 1 || /[├└]/.test(ejercicio) || /paquete|modulo|carpeta|estructura/i.test(ejercicio)) {
     const g = await llama.createGrammarForJsonSchema({ type: "object", properties: { archivos: { type: "array", minItems: 1, items: { type: "string" } } }, required: ["archivos"] });
     const res = await preguntar(
@@ -372,7 +437,9 @@ async function resolverEjercicio(dir, carpeta, archivoActual, ejercicio, reglas,
     let codigo = pulir(ruta, limpiarCodigo(res), ejercicio, existente);
     const definidas = {};
     for (const [r, c] of [...Object.entries(hechos), ...archivos.map((a) => [a.ruta, a.contenido])]) for (const n of Object.keys(funcionesDe(c))) if (!definidas[n]) definidas[n] = r;
-    codigo = arreglarEntreArchivos(ruta, codigo, existente, definidas, duenosEnunciado(ejercicio));
+    const otrosArchivos = {};
+    for (const [r, c] of [...Object.entries(hechos), ...archivos.map((a) => [a.ruta, a.contenido])]) if (r !== ruta) otrosArchivos[r] = (otrosArchivos[r] || "") + "\n" + c;
+    codigo = arreglarEntreArchivos(ruta, codigo, existente, definidas, duenosEnunciado(ejercicio), otrosArchivos, ejercicio);
     if (ruta.endsWith("__init__.py") && !/\S/.test(codigo.replace(/^#.*$/gm, ""))) codigo = "";
     archivos.push({ ruta, contenido: codigo });
   }

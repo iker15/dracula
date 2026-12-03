@@ -4,6 +4,7 @@
   "description": "Dracula",
   "version": "0.2.4",
   "publisher": "draculaview",
+  "icon": "icono.png",
   "engines": {
     "vscode": "^1.80.0"
   },
@@ -11,7 +12,15 @@
   "activationEvents": [
     "onStartupFinished"
   ],
-  "contributes": {},
+  "contributes": {
+    "themes": [
+      {
+        "label": "DraculaView Abyss",
+        "uiTheme": "vs-dark",
+        "path": "./temas/abyss-color-theme.json"
+      }
+    ]
+  },
   "dependencies": {
     "node-llama-cpp": "^3.22.4"
   },
