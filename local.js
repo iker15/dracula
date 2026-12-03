@@ -219,7 +219,7 @@ function pulirPython(codigo, enunciado, existente) {
 
   // comentarios: solo uno, corto, en minuscula, sin comas, puntos ni tildes
   // (los que ya venian en el enunciado o en el archivo se dejan como estan)
-  const limpiar = (c) => quitarTildes(c.toLowerCase()).replace(/^\d+[.)]\s*/, "").replace(/[,.;:¿?¡!()"']/g, "").replace(/\s+/g, " ").trim().split(" ").slice(0, 12).join(" ");
+  const limpiar = (c) => quitarTildes(c.toLowerCase()).replace(/^\d+[.)]\s*/, "").replace(/[,.;:¿?¡!()"']/g, "").replace(/\s+/g, " ").trim().split(" ").slice(0, 6).join(" ");
   let puesto = false;
   lineas = lineas.flatMap((l) => {
     const m = l.match(/^(\s*)#\s*(.*)$/);

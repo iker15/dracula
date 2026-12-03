@@ -18,7 +18,7 @@ function rutaClaude() {
 
 const REGLAS = [
     "Estilo: codigo sencillo, comillas dobles, sin extras que no pida el enunciado.",
-    "Pon entre 1 y 5 comentarios muy basicos en todo el codigo: en minuscula, sin comas, sin puntos y sin tildes.",
+    "Pon entre 1 y 5 comentarios muy basicos en todo el codigo: muy cortos (de 2 a 5 palabras) y con palabras muy sencillas, en minuscula, sin comas, sin puntos y sin tildes.",
     "No borres ni cambies lineas que ya existan: solo anade lineas nuevas.",
     "Responde SOLO con un JSON sin nada mas, con esta forma:",
     '{"archivos":[{"ruta":"ruta/relativa/archivo.ext","contenido":"contenido COMPLETO final del archivo"}]}',

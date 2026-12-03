@@ -723,12 +723,17 @@ async function escribirPlan(doc, codigo, aplazarFinal, existentes) {
   // etiquetas de ejercicio tipo #10 van en su sitio, el resto de comentarios al final
   const etiqueta = (i) => /^(#|\/\/)\s*\d/.test(lineas[i]);
 
+  // los comentarios van al final; como mucho uno (la mitad de las veces) se escribe en su sitio antes de acabar
+  const enSitio = new Set();
+  const candidatos = [];
+  for (let i = 0; i < n; i++) if (comentario(i) && !etiqueta(i)) candidatos.push(i);
+  if (candidatos.length && Math.random() < 0.5) enSitio.add(candidatos[Math.floor(Math.random() * candidatos.length)]);
   // lineas que van pegadas antes de cada linea (blancos y comentarios de encima)
   const previas = (i) => {
     const r = [];
     let k = i - 1;
     while (k >= 0 && !D.completa(k) && (vacia(k) || comentario(k))) {
-      if (vacia(k) || etiqueta(k)) r.unshift(k);
+      if (vacia(k) || etiqueta(k) || enSitio.has(k)) r.unshift(k);
       k--;
     }
     return r;
@@ -766,34 +771,39 @@ async function escribirPlan(doc, codigo, aplazarFinal, existentes) {
   }
   const modulo = (i) => lineas[i].replace(/^(import|from)\s+/, "").split(/[\s.,]/)[0];
 
-  // 1. primero las llamadas (lo que queremos hacer)
-  const despues = [];
-  for (const i of llamadas) {
-    const m = aplazable(i);
-    if (m) { await mostrar(i, lineas[i].replace(m[0], "")); if (D.contenido[i] !== lineas[i]) despues.push({ i, col: m.index, trozo: m[0] }); }
-    else await mostrar(i);
-  }
-  for (const m of despues) { await dormir(azar(700, 1300)); await D.completar(m.i, m.col, m.trozo); await dormir(azar(300, 600)); }
-  if (llamadas.length) await dormir(azar(2000, 3200));
-
-  // 2. esqueleto: todas las cabeceras vacias
-  for (const f of funciones) { await mostrar(f.cabecera); await dormir(azar(900, 1600)); }
-  await dormir(azar(1800, 2800));
-
-  // 3. rellenar cada funcion
-  for (const f of funciones) {
+  // import justo cuando hace falta (si la linea usa un modulo que aun no esta importado)
+  const importarSiHace = async (i) => {
+    for (const im of imports) {
+      if (!D.visible[im] && new RegExp("\\b" + modulo(im) + "\\b").test(lineas[i])) {
+        await dormir(500);
+        await mostrar(im);
+        await dormir(700);
+      }
+    }
+  };
+  // llamadas sueltas (lo que queremos hacer); a veces sin el ultimo argumento y luego se vuelve a ponerlo
+  const escribirLlamadas = async (lista) => {
+    const despues = [];
+    for (const i of lista) {
+      if (D.completa(i)) continue;
+      await importarSiHace(i);
+      const m = aplazable(i);
+      if (m) { await mostrar(i, lineas[i].replace(m[0], "")); if (D.contenido[i] !== lineas[i]) despues.push({ i, col: m.index, trozo: m[0] }); }
+      else await mostrar(i);
+    }
+    for (const m of despues) { await dormir(azar(700, 1300)); await D.completar(m.i, m.col, m.trozo); await dormir(azar(300, 600)); }
+  };
+  // rellenar el cuerpo de una funcion
+  const rellenar = async (f) => {
     const mejoras = [];
     for (const i of f.cuerpo) {
-      if (comentario(i)) continue;
-      if (vacia(i)) { await D.escribirLinea(i); await dormir(azar(1200, 2200)); continue; }
-      // import justo cuando hace falta
-      for (const im of imports) {
-        if (!D.visible[im] && new RegExp("\\b" + modulo(im) + "\\b").test(lineas[i])) {
-          await dormir(500);
-          await mostrar(im);
-          await dormir(700);
-        }
+      if (comentario(i)) {
+        // comentario dentro de la funcion: en su sitio (si toca) o al final
+        if (enSitio.has(i) && !D.completa(i)) { await dormir(azar(400, 900)); await D.escribirLinea(i); }
+        continue;
       }
+      if (vacia(i)) { await D.escribirLinea(i); await dormir(azar(1200, 2200)); continue; }
+      await importarSiHace(i);
       // escribir sin el encoding y volver luego a ponerlo
       const m = aplazable(i);
       if (m) {
@@ -805,6 +815,37 @@ async function escribirPlan(doc, codigo, aplazarFinal, existentes) {
     }
     for (const m of mejoras) { await dormir(azar(500, 900)); await D.completar(m.i, m.col, m.trozo); await dormir(azar(300, 600)); }
     await dormir(azar(1800, 2800));
+  };
+
+  // cada archivo con un orden distinto, como haria una persona segun el ejercicio
+  const estrategia = funciones.length === 0 ? "arriba" : (() => {
+    const x = Math.random();
+    return x < 0.4 ? "planificado" : x < 0.7 ? "funcion" : "arriba";
+  })();
+  if (estrategia === "planificado") {
+    // primero las llamadas, luego el esqueleto con todas las cabeceras vacias y despues se rellena cada una
+    await escribirLlamadas(llamadas);
+    if (llamadas.length) await dormir(azar(2000, 3200));
+    for (const f of funciones) { await mostrar(f.cabecera); await dormir(azar(900, 1600)); }
+    await dormir(azar(1800, 2800));
+    for (const f of funciones) await rellenar(f);
+  } else if (estrategia === "funcion") {
+    // cada funcion entera (cabecera y cuerpo) antes de pasar a la siguiente; las llamadas al final
+    for (const f of funciones) { await mostrar(f.cabecera); await dormir(azar(500, 1100)); await rellenar(f); }
+    await escribirLlamadas(llamadas);
+  } else {
+    // de arriba abajo, en orden; los imports de arriba a veces los primeros y a veces cuando hacen falta
+    const importsPrimero = Math.random() < 0.5;
+    if (importsPrimero) for (const im of imports) await mostrar(im);
+    const deFuncion = new Map(funciones.map((f) => [f.cabecera, f]));
+    for (let i = 0; i < n; i++) {
+      const f = deFuncion.get(i);
+      if (f) {
+        if (!D.completa(i)) { await importarSiHace(i); await mostrar(i); await dormir(azar(500, 1100)); }
+        await rellenar(f);
+        i = f.cuerpo.length ? f.cuerpo[f.cuerpo.length - 1] : i;
+      } else if (llamadas.includes(i)) await escribirLlamadas([i]);
+    }
   }
 
   // 4. lo que quede: imports no usados y al final los comentarios
