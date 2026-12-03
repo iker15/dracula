@@ -49,6 +49,37 @@ FILAS.forEach((fila, f) => [...fila].forEach((c, i) => {
   VECINAS[c] = [fila[i - 1], fila[i + 1], (FILAS[f - 1] || "")[i], (FILAS[f + 1] || "")[i]].filter((x) => x && /[a-zñ]/.test(x));
 }));
 
+// parejas que vs code cierra solo al abrir: ( [ { y comillas, si se cierran en la misma linea
+function parejas(texto) {
+  const r = new Map();
+  const pila = [];
+  const cierra = { "(": ")", "[": "]", "{": "}" };
+  for (let k = 0; k < texto.length; k++) {
+    const c = texto[k];
+    if (c === "#") break;
+    if (c === "'" || c === '"') {
+      let j = k + 1;
+      while (j < texto.length && texto[j] !== c) j += texto[j] === "\\" ? 2 : 1;
+      if (j < texto.length) { r.set(k, j); k = j; continue; }
+      break;
+    }
+    if (cierra[c]) pila.push(k);
+    else if (/[)\]}]/.test(c) && pila.length && cierra[texto[pila[pila.length - 1]]] === c) r.set(pila.pop(), k);
+  }
+  return r;
+}
+
+// cuanto cuesta pensar una linea: mas parentesis, puntos, argumentos y largo = mas rato
+function dificultad(texto) {
+  const t = texto.trim();
+  if (t.length < 14 && !/[([{]/.test(t)) return 0;
+  let d = t.length / 28;
+  d += (t.match(/\(/g) || []).length * 0.5 + (t.match(/\[/g) || []).length * 0.4 + (t.match(/\.\w/g) || []).length * 0.35;
+  d += (t.match(/\w+\s*=(?!=)/g) || []).length * 0.3 + (t.match(/lambda|\bfor\b.*\bin\b|%|\{.*\}/g) || []).length * 0.6;
+  if (PENSAR.test(texto)) d += 0.8;
+  return Math.min(d, 4.5);
+}
+
 // tempo: paseo suave alrededor de 1 (una persona cambia de ritmo a rachas, no tecla a tecla)
 let tempo = 1;
 function pulso() {
@@ -122,6 +153,8 @@ class Documento {
     this.lineas = lineas;
     this.visible = lineas.map(() => false);
     this.contenido = lineas.map(() => "");
+    this.colas = lineas.map(() => "");
+    this.mirados = new Set();
     this.base = doc.getText().length;
     this.vistas = new Map();   // palabras ya escritas (la 3a vez ya sale de memoria)
     this.desdePausa = 0;
@@ -137,10 +170,11 @@ class Documento {
     const e = leerEstados()[this.clave];
     if (e && e.codigo === lineas.join("\n")) {
       let texto = doc.getText().slice(0, e.base);
-      e.visible.forEach((v, k) => { if (v) texto += e.contenido[k] + "\n"; });
+      e.visible.forEach((v, k) => { if (v) texto += e.contenido[k] + ((e.colas || [])[k] || "") + "\n"; });
       if (texto === doc.getText()) {
         this.visible = e.visible;
         this.contenido = e.contenido;
+        this.colas = e.colas || lineas.map(() => "");
         this.base = e.base;
         this.arreglar = e.arreglar || null;
         reanudando = true;
@@ -155,7 +189,7 @@ class Documento {
   }
   guardar() {
     const todos = leerEstados();
-    todos[this.clave] = { codigo: this.lineas.join("\n"), visible: this.visible, contenido: this.contenido, base: this.base, arreglar: this.arreglar };
+    todos[this.clave] = { codigo: this.lineas.join("\n"), visible: this.visible, contenido: this.contenido, colas: this.colas, base: this.base, arreglar: this.arreglar };
     guardarEstados(todos);
   }
   borrarEstado() {
@@ -175,7 +209,8 @@ class Documento {
       // si la linea tiene letras de mas (las puso el usuario), se escribe a continuacion de ellas
       const real = this.doc.lineAt(linea).text.length;
       const esperado = (antes === 0 ? p0.character : 0) + this.contenido[i].length;
-      if (col >= this.contenido[i].length) c += real - esperado;
+      // lo del usuario suele ir antes del punto donde seguimos (escribe donde esta el cursor al pausar)
+      c += real - esperado - (this.colas[i] || "").length;
     }
     return this.doc.offsetAt(new vscode.Position(linea, Math.max(0, c)));
   }
@@ -226,7 +261,7 @@ class Documento {
       });
     }
   }
-  async insertar(i, col, texto) {
+  async insertar(i, col, texto, cursor) {
     reanudando = false;
     const o = this.offset(i, col);
     const pos = this.doc.positionAt(o);
@@ -236,7 +271,7 @@ class Documento {
     await this.aplicar(we);
     const ed = this.editor;
     if (ed) {
-      const fin = this.doc.positionAt(o + texto.length);
+      const fin = this.doc.positionAt(o + (cursor === undefined ? texto.length : cursor));
       ed.selection = new vscode.Selection(fin, fin);
       ed.revealRange(new vscode.Range(fin, fin), vscode.TextEditorRevealType.InCenter);
     }
@@ -335,6 +370,32 @@ class Documento {
       await this.insertar(i, 0, "\n");
       this.visible[i] = true;
       this.guardar();
+      // al pulsar enter vs code deja la sangria de la linea de arriba (un nivel mas si acaba en ":")
+      if (texto.trim()) {
+        let p = i - 1;
+        while (p >= 0 && !(this.visible[p] && this.contenido[p].trim())) p--;
+        if (p >= 0) {
+          const arriba = this.contenido[p];
+          const unidad = /^\t/.test(arriba) || /^\t/.test(texto) ? "\t" : " ".repeat(this.tab || 4);
+          let auto = arriba.match(/^\s*/)[0];
+          if (/[:{(\[]\s*$/.test(arriba.replace(/#.*$/, ""))) auto += unidad;
+          if (auto) {
+            await this.insertar(i, 0, auto);
+            this.contenido[i] = auto;
+            this.guardar();
+            // si esta linea va menos metida: borra niveles (como mayus+tab)
+            const sang = texto.match(/^\s*/)[0];
+            let comun = 0;
+            while (comun < auto.length && auto[comun] === sang[comun]) comun++;
+            if (comun < auto.length) await dormir(azar(150, 320));
+            while (this.contenido[i].length > comun) {
+              const n = Math.min(this.contenido[i].length - comun, unidad.length);
+              await this.quitar(i, n);
+              if (this.contenido[i].length > comun) await dormir(azar(90, 180));
+            }
+          }
+        }
+      }
     }
     // la sangria se mete pulsando tabulador: un golpe por nivel, no espacio a espacio
     const sangria = texto.match(/^\s*/)[0];
@@ -347,9 +408,13 @@ class Documento {
       if (this.contenido[i].length < sangria.length) await dormir(azar(90, 180));
     }
     const lentas = marcarLentas(texto);
-    // pausa para pensar antes de la linea, mas larga si es complicada
-    const dificil = /[(){}\[\]%=]/.test(texto) && texto.trim().length > 25;
-    await dormir(PENSAR.test(texto) || dificil ? entre(PERFIL.pensar) : entre(PERFIL.inicio_linea));
+    // pausa para pensar antes de la linea: segun lo dificil que sea (lo obvio casi sin pausa)
+    if (this.contenido[i].trim() === "") {
+      const d = dificultad(texto);
+      await dormir(d === 0 ? entre(PERFIL.inicio_linea) * 0.6 : entre(PERFIL.inicio_linea) + d * azar(300, 650));
+      await this.vistazo(i, texto);
+    }
+    const pares = parejas(texto);
     const esComentario = /^(#|\/\/)/.test(texto.trim());
     let rapida = 1;
     let k = this.contenido[i].length;
@@ -414,6 +479,28 @@ class Documento {
         k += palabra.length - n;
         continue;
       }
+      // el cierre ya lo puso vs code al abrir: solo se salta (flecha a la derecha)
+      if (this.colas[i] && c === this.colas[i][0] && !esComentario) {
+        this.contenido[i] += c;
+        this.colas[i] = this.colas[i].slice(1);
+        this.guardar();
+        const ed = this.editor;
+        if (ed) { const pp = this.doc.positionAt(this.offset(i, this.contenido[i].length)); ed.selection = new vscode.Selection(pp, pp); }
+        await dormir(retardoLetra(texto[k + 1] || c, c, lentas[k + 1], rapida));
+        k++;
+        continue;
+      }
+      // al abrir ( [ { o comillas vs code pone ya el cierre y el cursor queda en medio
+      if (pares.has(k) && !esComentario) {
+        const cierre = texto[pares.get(k)];
+        await this.insertar(i, this.contenido[i].length, c + cierre, 1);
+        this.contenido[i] += c;
+        this.colas[i] = cierre + this.colas[i];
+        this.guardar();
+        await dormir(retardoLetra(texto[k + 1] || c, c, lentas[k + 1], rapida));
+        k++;
+        continue;
+      }
       // fallo de dedo en esta letra (se borra y se vuelve a escribir bien)
       const pFallo = rapida < 0.8 ? PERFIL.fallos * 0.5 : PERFIL.fallos;
       if (/[a-zñ]/i.test(c) && !lentas[k] && Math.random() < pFallo * (1 - PERFIL.palabra)) await this.falloLetra(i, texto, k);
@@ -429,6 +516,36 @@ class Documento {
       k++;
     }
     await dormir(azar(150, 600));
+  }
+  // a veces, antes de usar algo definido lejos (datos, una funcion), sube a mirarlo con las flechas,
+  // lo selecciona un momento y vuelve
+  async vistazo(i, texto) {
+    const ed = this.editor;
+    const activo = vscode.window.activeTextEditor;
+    if (!ed || !activo || activo.document !== this.doc || Math.random() > 0.4) return;
+    const aqui = this.doc.positionAt(this.offset(i, this.contenido[i].length));
+    const nombres = [...new Set((texto.replace(/(["'])(?:\\.|(?!\1).)*\1/g, "").match(/[A-Za-z_]\w{2,}/g) || []))].filter((n) => !this.mirados.has(n));
+    for (const n of nombres) {
+      for (let l = 0; l < aqui.line - 6; l++) {
+        const t = this.doc.lineAt(l).text;
+        if (COMUNES.has(n)) break;
+        const m = t.match(new RegExp("^\\s*(?:def\\s+" + n + "\\s*\\(|" + n + "\\s*=(?!=))"));
+        if (!m) continue;
+        this.mirados.add(n);
+        const col = t.indexOf(n);
+        await this.acercar(new vscode.Position(l, col));
+        await dormir(azar(250, 500));
+        const a = new vscode.Position(l, col), b = new vscode.Position(l, col + n.length);
+        ed.selection = new vscode.Selection(a, b);
+        await dormir(azar(700, 1500));
+        ed.selection = new vscode.Selection(b, b);
+        await dormir(azar(200, 400));
+        await this.acercar(aqui);
+        ed.selection = new vscode.Selection(aqui, aqui);
+        await dormir(azar(300, 600));
+        return;
+      }
+    }
   }
   // escribe un trozo dentro de una linea ya escrita
   async completar(i, col, trozo) {
@@ -462,7 +579,7 @@ async function escribirPlan(doc, codigo, aplazarFinal, existentes) {
   const e = leerEstados()[doc.uri.fsPath];
   if (e) {
     let texto = doc.getText().slice(0, e.base);
-    e.visible.forEach((v, k) => { if (v) texto += e.contenido[k] + "\n"; });
+    e.visible.forEach((v, k) => { if (v) texto += e.contenido[k] + ((e.colas || [])[k] || "") + "\n"; });
     if (e.codigo !== lineas.join("\n") || texto !== doc.getText()) {
       const we = new vscode.WorkspaceEdit();
       we.delete(doc.uri, new vscode.Range(doc.positionAt(0), doc.positionAt(doc.getText().length)));
@@ -493,6 +610,13 @@ async function escribirPlan(doc, codigo, aplazarFinal, existentes) {
     }
     return r;
   };
+  // a veces la linea se escribe sin el ultimo argumento con nombre y luego se vuelve a ponerlo
+  let vueltas = 0;
+  const aplazable = (i) => {
+    const m = lineas[i].match(/, encoding="[^"]*"/) || (vueltas < 2 && Math.random() < 0.35 ? lineas[i].match(/, \w+=(?:'[^']*'|"[^"]*"|[\w.]+(?:\[[^\]]*\])?)(?=\)\s*$)/) : null);
+    if (m) vueltas++;
+    return m;
+  };
   const mostrar = async (i, sin) => {
     const prev = previas(i);
     // una linea en blanco antes = empieza otro bloque: pausa para pensar lo siguiente
@@ -520,7 +644,13 @@ async function escribirPlan(doc, codigo, aplazarFinal, existentes) {
   const modulo = (i) => lineas[i].replace(/^(import|from)\s+/, "").split(/[\s.,]/)[0];
 
   // 1. primero las llamadas (lo que queremos hacer)
-  for (const i of llamadas) await mostrar(i);
+  const despues = [];
+  for (const i of llamadas) {
+    const m = aplazable(i);
+    if (m) { await mostrar(i, lineas[i].replace(m[0], "")); if (D.contenido[i] !== lineas[i]) despues.push({ i, col: m.index, trozo: m[0] }); }
+    else await mostrar(i);
+  }
+  for (const m of despues) { await dormir(azar(700, 1300)); await D.completar(m.i, m.col, m.trozo); await dormir(azar(300, 600)); }
   if (llamadas.length) await dormir(azar(2000, 3200));
 
   // 2. esqueleto: todas las cabeceras vacias
@@ -542,7 +672,7 @@ async function escribirPlan(doc, codigo, aplazarFinal, existentes) {
         }
       }
       // escribir sin el encoding y volver luego a ponerlo
-      const m = lineas[i].match(/, encoding="[^"]*"/);
+      const m = aplazable(i);
       if (m) {
         await D.escribirLinea(i, lineas[i].replace(m[0], ""));
         if (D.contenido[i] !== lineas[i]) mejoras.push({ i, col: m.index, trozo: m[0] });
