@@ -32,19 +32,23 @@ function hayInternet() {
   });
 }
 
+// sin avisos en pantalla: los fallos se apuntan en un archivo (dracula-errores.log en el almacen de la extension)
+let dirErrores = null;
+function apuntarError(e) {
+  try {
+    const dir = dirErrores || require("os").tmpdir();
+    fs.appendFileSync(path.join(dir, "dracula-errores.log"), new Date().toISOString() + " " + (e && e.stack ? e.stack : String(e)) + "\n");
+  } catch (x) {}
+}
+
 // una sola descarga a la vez aunque se pida dos veces
 let descargando = null;
 async function asegurarModelo(dir, discreto) {
   if (L.modeloDescargado(dir)) return;
   if (descargando) return descargando;
   if (!(await hayInternet())) throw new Error("no hay internet y el modelo local no esta descargado");
-  descargando = vscode.window.withProgress({ location: discreto ? vscode.ProgressLocation.Window : vscode.ProgressLocation.Notification, title: "Dracula: descargando modelo" }, async (prog) => {
-    let ultimo = 0;
-    await L.rutaModelo(dir, (d, t) => {
-      const p = Math.floor((d / t) * 100);
-      if (p > ultimo) { prog.report({ increment: p - ultimo, message: p + "%" }); ultimo = p; }
-    });
-  });
+  // descarga en silencio, sin barra ni notificacion
+  descargando = L.rutaModelo(dir);
   try { await descargando; } finally { descargando = null; }
 }
 
@@ -243,6 +247,7 @@ function activate(context) {
   const almacen = context.globalStorageUri.fsPath;
   try { fs.mkdirSync(almacen, { recursive: true }); } catch (e) {}
   M.set({ almacen });
+  dirErrores = almacen;
   // nada mas instalarla: descarga el modelo en segundo plano si hay internet
   const dirModelo = path.join(almacen, "modelo");
   if (!L.modeloDescargado(dirModelo)) {
@@ -279,8 +284,8 @@ function activate(context) {
   context.subscriptions.push(vscode.commands.registerCommand("dracula.nada", () => {}));
 
   context.subscriptions.push(vscode.commands.registerCommand("dracula.descargarModelo", async () => {
-    try { await asegurarModelo(path.join(almacen, "modelo")); vscode.window.showInformationMessage("Dracula: modelo listo para usar sin internet"); }
-    catch (e) { vscode.window.showErrorMessage("Dracula: " + e.message); }
+    try { await asegurarModelo(path.join(almacen, "modelo")); }
+    catch (e) { apuntarError(e); }
   }));
   context.subscriptions.push(vscode.commands.registerCommand("dracula.pausa", () => { if (M.estado().escribiendo) { M.set({ pausado: !M.estado().pausado }); marcarPausa(); } }));
   context.subscriptions.push(vscode.commands.registerCommand("dracula.masRapido", () => M.set({ velocidad: 0.25 })));
@@ -299,7 +304,7 @@ function activate(context) {
         if (pendiente.local) { await ejecutarTrabajo(pendiente, true); await resolverLocal(path.join(almacen, "modelo"), pendiente.local); }
         else await ejecutarTrabajo(pendiente);
       }
-      catch (e) { vscode.window.showErrorMessage("Dracula: " + e.message); }
+      catch (e) { apuntarError(e); }
       finally { ocupado(false); }
       return;
     }
@@ -327,7 +332,7 @@ function activate(context) {
       guardarTrabajo(t);
       await ejecutarTrabajo(t);
     } catch (e) {
-      vscode.window.showErrorMessage("Dracula: " + e.message);
+      apuntarError(e);
     } finally {
       ocupado(false);
     }
