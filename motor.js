@@ -49,6 +49,35 @@ FILAS.forEach((fila, f) => [...fila].forEach((c, i) => {
   VECINAS[c] = [fila[i - 1], fila[i + 1], (FILAS[f - 1] || "")[i], (FILAS[f + 1] || "")[i]].filter((x) => x && /[a-zñ]/.test(x));
 }));
 
+// ---- medido en los tests de Iker (analizar_libre.py del escritor, 3044 teclas) ----
+// velocidad de cada palabra frente a su media (0.8 = un 20% mas rapida), suavizado al 70%
+const PALABRAS = {"self":0.99,"import":0.94,"date":0.9,"vence":0.77,"not":0.89,"if":1.16,"json":0.89,"def":0.82,"tareas":0.98,"from":0.76,"None":1.34,"ruta":0.85,"for":1.07,"pendientes":0.91,"class":0.88,"list":0.73,"bool":1.1,"return":0.96,"and":0.99,"hecha":0.8,"else":0.92,"in":0.91,"len":0.96,"dataclass":1.07,"Path":1.21,"prioridad":1.03,"str":1.43,"field":1.07,"marca":0.8,"extra":1.03,"datos":1.04,"nombre":1.03,"precio":0.88,"this":0.92,"stock":1.16,"cantidad":0.88,"de":0.6,"re":0.66,"pathlib":1.23,"home":0.84,"baja":0.87,"titulo":1.25,"etiquetas":0.94,"media":1.03,"False":0.94,"atrasada":1.13,"today":1.08,"is":0.91,"cargar":0.98,"resumen":1.14,"por_prioridad":0.96,"print":0.85,"Tarea":0.98,"loads":1.05,"get":1.29,"const":0.86};
+// ms medidos entre cada par de letras (los dedos van mas rapido en unos pares que en otros)
+const BIGRAMAS = {"en":105,"da":105,"or":116,"as":83,"re":72,"ta":97,"at":142,"el":126,"se":75,"ar":150,"st":120,"on":97,"ad":90,"no":127,"to":132,"es":165,"ce":67,"te":75,"de":83,"tr":68,"ri":116,"lf":154,"rt":178,"ve":90,"nd":136,"po":68,"pr":130,"ne":108,"nt":105,"ro":100,"nc":108,"ea":150,"me":112,"im":74,"om":90,"ti":149,"is":97,"di":105,"ie":102,"ch":74,"et":187,"in":90,"ra":176,"mp":166,"so":82,"la":97,"ec":124,"io":82,"id":112,"ca":93,"cl":120,"an":98,"ss":169,"th":158,"li":188,"rc":210,"tu":135,"ot":123,"co":94,"ac":180,"hi":83,"ef":106,"lo":150,"he":78,"ha":139,"ma":79,"if":131,"lt":142,"pe":134,"js":123,"fr":164,"ed":180,"it":120,"ul":216,"fa":82,"ct":255,"od":255,"ut":83,"fo":126,"ue":68,"ol":165,"ls":109,"sa":162,"ns":105,"ru":132,"os":162,"uc":94,"fi":209,"pa":300,"iv":134,"vo":135,"al":142,"bo":105,"ur":90,"rn":98,"er":135,"du":165,"br":82,"ci":96,"su":128,"um":198,"ld":256,"aj":94,"sr":352,"oo":465,"ex":398,"xt":342,"le":128,"rr":166,"mb":187,"oc":176,"ge":105,"ni":113,"ll":127,"iq":83,"qu":119,"ia":105,"ay":210,"oi":315,"nu":127,"ng":120,"cu":180,"ck":98,"ew":90};
+// como va cada cosa: palabras de comentario mas rapidas que el codigo, nombres nuevos algo mas lentos
+const RITMO = { comentario: 0.9, texto: 0.9, nuevo: 1.03, segunda: 0.97, memoria: 0.78 };
+// nombres largos a trozos: pausa en mitad de la palabra (5-8 letras 37%, 9+ 70%; suavizado)
+const TROZOS = { medio: 0.25, largo: 0.5, ms: [400, 950] };
+// pausas para pensar en mitad de la linea: [probabilidad, ms] segun lo que viene
+// (medido copiando, asi que las probabilidades van a la mitad: al copiar se mira mucho la referencia)
+const CONTEXTO = {
+  "antes(": [0.3, [900, 1800]], "antes[": [0.25, [900, 1500]], "antes.": [0.22, [800, 1500]],
+  "antes:": [0.2, [900, 1500]], "antes{": [0.2, [900, 1500]], "antes\"": [0.2, [750, 1200]],
+  "antes,": [0.15, [900, 1200]], "antes=": [0.14, [900, 1400]], "antescierre": [0.1, [800, 1500]],
+  "tras=": [0.22, [800, 1600]], "tras(": [0.2, [800, 1600]], "tras:": [0.12, [800, 1300]],
+  nuevo: [0.12, [760, 1500]], escrito: [0.12, [850, 1500]], clave: [0.07, [800, 1200]],
+  palabra: [0.05, [770, 1270]], comentario: [0.1, [600, 1600]], comentarioComa: [0.3, [700, 1600]],
+};
+// fallos de simbolo (8 por cada 100 simbolos medidos; aqui la mitad): Shift soltado antes de tiempo,
+// AltGr con la tecla de al lado, o la tecla vecina de la fila de numeros
+const FALLO_SIMBOLO = 0.04;
+const SIMBOLO_MAL = {
+  "(": ["8", ")", "/"], ")": ["9", "(", "="], "=": ["0", ")"], "\"": ["2", "·"], ":": [".", ";"], ";": [",", ":"],
+  "_": ["-"], "?": ["'"], "/": ["7", "("], ">": ["<"], "*": ["+"], "!": ["1"], "[": ["{"], "]": ["}"],
+  "{": ["["], "}": ["]"], "#": ["@"], "@": ["#"], "|": ["\\"], ",": [";", "."], ".": [":", "-"], "-": ["."], "'": ["¡"],
+};
+const CLAVES = new Set("def class return if elif else for while in not and or is import from with as try except finally raise lambda yield pass const let var function new this async await import export of typeof".split(" "));
+
 // parejas que vs code cierra solo al abrir: ( [ { y comillas, si se cierran en la misma linea
 function parejas(texto) {
   const r = new Map();
@@ -131,7 +160,13 @@ function retardoLetra(sig, anterior, lenta, rapida = 1) {
   else if (/[a-zñáéíóú_]/i.test(sig)) k = /\w/.test(anterior || "") ? "letra" : "inicio";
   else k = "simbolo";
   const f = k === "espacio" || k === "simbolo" ? 1 : rapida;
-  let t = lognormal(PERFIL.ms[k], PERFIL.sigma) * pulso() * f;
+  let media = PERFIL.ms[k];
+  // dentro de palabra: cada par de letras a su ritmo (mitad medido, mitad media para que no de tirones)
+  if (k === "letra") {
+    const b = BIGRAMAS[((anterior || "") + sig).toLowerCase()];
+    if (b) media = 0.5 * media + 0.5 * Math.max(60, Math.min(260, b));
+  }
+  let t = lognormal(media, PERFIL.sigma) * pulso() * f;
   // teclado espanol: los simbolos con mayus tardan mas y los de altgr mas todavia
   if (k === "simbolo") {
     if (/[\\|@#~€¬\[\]{}]/.test(sig)) t *= 1.7;
@@ -328,9 +363,23 @@ class Documento {
     const c = texto[k], sig = texto[k + 1] || "";
     const tipos = ["vecina", "vecina", "doble"];
     if (/[a-zñ]/i.test(sig) && sig !== c) tipos.push("cambio", "omision", "omision");
+    // mayuscula: Shift pulsado de mas ("DEf", "EStado") o de menos
+    if (/[A-ZÑ]/.test(c) && /[a-zñ]/.test(sig)) tipos.push("caso", "caso");
+    else if (Math.random() < 0.3) tipos.push("caso");
+    // duda: escribe bien un par de letras, las borra y las vuelve a poner igual
+    if (/^[\wñ]{3}/i.test(texto.slice(k))) tipos.push("duda");
     const tipo = tipos[Math.floor(Math.random() * tipos.length)];
     let malo, usa;
-    if (tipo === "vecina") {
+    if (tipo === "caso") {
+      malo = /[A-ZÑ]/.test(c) && /[a-zñ]/.test(sig) ? c + sig.toUpperCase() : c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase();
+      usa = malo.length;
+    } else if (tipo === "duda") {
+      malo = texto.slice(k, k + 2 + Math.floor(Math.random() * 2));
+      this.arreglar = { i, len: this.contenido[i].length };
+      await this.teclearMal(i, malo);
+      await this.corregir(i, malo.length, false);
+      return;
+    } else if (tipo === "vecina") {
       const v = VECINAS[c.toLowerCase()];
       if (!v || !v.length) return;
       malo = v[Math.floor(Math.random() * v.length)];
@@ -359,6 +408,48 @@ class Documento {
     this.arreglar = { i, len: this.contenido[i].length };
     await this.teclearMal(i, cs.join(""));
     await this.corregir(i, cs.length, true);
+  }
+  // simbolo equivocado: Shift soltado antes de tiempo (8 en vez de "("), AltGr con la de al lado ([ por {)...
+  async falloSimbolo(i, c) {
+    const op = SIMBOLO_MAL[c];
+    const malo = op[Math.floor(Math.random() * op.length)];
+    this.arreglar = { i, len: this.contenido[i].length };
+    await this.teclearMal(i, malo);
+    await this.corregir(i, 1, false);
+  }
+  // cambio de idea: empieza a escribir otro nombre que ya salio (misma inicial), se da cuenta y ctrl+retroceso
+  async falloIdea(i, palabra) {
+    const otros = [...this.vistas.keys()].filter((w) => w.length >= 4 && w !== palabra && w[0] === palabra[0] && !palabra.startsWith(w) && !w.startsWith(palabra));
+    if (!otros.length) return;
+    const otro = otros[Math.floor(Math.random() * otros.length)];
+    const trozo = otro.slice(0, 2 + Math.floor(Math.random() * (otro.length - 2)));
+    this.arreglar = { i, len: this.contenido[i].length };
+    await this.teclearMal(i, trozo);
+    await dormir(azar(200, 600));
+    await this.corregir(i, trozo.length, trozo.length >= 3);
+  }
+  // pausa para pensar en mitad de la linea, segun lo que viene (despues de "=", antes de "(", un nombre nuevo...)
+  async pausaContexto(i, texto, k, pares, esComentario, inicioPalabra, entera, veces) {
+    const hecho = this.contenido[i];
+    if (!hecho.trim() || this.ultimaPausa === i + ":" + k) return;
+    const c = texto[k], anterior = hecho.slice(-1), prev = hecho.trimEnd().slice(-1);
+    let clave = null;
+    if (esComentario) {
+      if (inicioPalabra) clave = /[,.;:]/.test(prev) ? "comentarioComa" : "comentario";
+    } else if (inicioPalabra) {
+      if (prev === "=" || prev === "(" || prev === ":") clave = "tras" + prev;
+      else clave = CLAVES.has(entera) ? "clave" : veces === 0 ? "nuevo" : "escrito";
+    } else if (c === "(" && /[\w\]]/.test(anterior)) clave = "antes(";
+    else if (c === "[") clave = "antes[";
+    else if (c === "." && /[\w)\]]/.test(anterior) && /[A-Za-z_]/.test(texto[k + 1] || "")) clave = "antes.";
+    else if (c === ":" || c === "{" || c === "," || c === "=") clave = "antes" + c;
+    else if ((c === "\"" || c === "'") && pares.has(k)) clave = "antes\"";
+    else if (/[)\]}]/.test(c)) clave = "antescierre";
+    const r = clave && CONTEXTO[clave];
+    if (!r || Math.random() > r[0]) return;
+    this.ultimaPausa = i + ":" + k;
+    this.desdePausa = 0;
+    await dormir(entre(r[1]));
   }
   // crea la linea vacia y luego la escribe letra a letra (sangria de golpe)
   async escribirLinea(i, sin) {
@@ -423,18 +514,41 @@ class Documento {
     }
     const pares = parejas(texto);
     const esComentario = /^(#|\/\/)/.test(texto.trim());
+    // letras dentro de strings: texto normal, va algo mas rapido que el codigo
+    const enTexto = new Array(texto.length).fill(false);
+    for (const [a, b] of pares) if (texto[a] === "\"" || texto[a] === "'") for (let x = a + 1; x < b; x++) enTexto[x] = true;
     let rapida = 1;
+    let corte = -1;
     let k = this.contenido[i].length;
     while (k < texto.length) {
       const c = texto[k];
       const anterior = this.contenido[i].slice(-1);
       const inicioPalabra = /\w/.test(c) && !/\w/.test(anterior || "");
+      let entera = "", veces = 0;
       if (inicioPalabra) {
-        // palabras tipicas o ya escritas varias veces: de memoria, mas rapido y con menos fallos
-        const entera = (texto.slice(k).match(/^[A-Za-zñ_$][\wñ$]*/) || [""])[0];
-        const veces = this.vistas.get(entera) || 0;
-        rapida = COMUNES.has(entera) || veces >= 2 ? azar(0.55, 0.7) : veces === 1 ? 0.85 : 1;
+        entera = (texto.slice(k).match(/^[A-Za-zñáéíóú_$][\wñáéíóú$]*/) || [""])[0];
+        veces = this.vistas.get(entera) || 0;
+      }
+      // pausa para pensar en mitad de la linea (y en los nombres largos, a trozos)
+      await this.pausaContexto(i, texto, k, pares, esComentario, inicioPalabra, entera, veces);
+      if (k === corte) { corte = -1; this.desdePausa = 0; await dormir(entre(TROZOS.ms)); }
+      if (inicioPalabra) {
+        // cada palabra a su ritmo: las medidas tal cual; las tipicas y las ya escritas de memoria;
+        // los nombres nuevos algo mas lentos; en comentarios y textos todo mas suelto que el codigo
+        if (PALABRAS[entera]) rapida = PALABRAS[entera];
+        else if (COMUNES.has(entera)) rapida = azar(0.55, 0.7);
+        else if (veces >= 2) rapida = RITMO.memoria;
+        else rapida = veces === 1 ? RITMO.segunda : RITMO.nuevo;
+        if (esComentario) rapida *= RITMO.comentario;
+        else if (enTexto[k]) rapida *= RITMO.texto;
+        rapida *= azar(0.93, 1.07);
         this.vistas.set(entera, veces + 1);
+        // nombres largos que no salen de memoria: a veces con una pausa en mitad
+        corte = -1;
+        if (entera.length >= 5 && !COMUNES.has(entera) && veces < 2 && !lentas[k] &&
+            Math.random() < (entera.length >= 9 ? TROZOS.largo : TROZOS.medio)) corte = k + 2 + Math.floor(Math.random() * (entera.length - 3));
+        // a veces empieza otro nombre parecido y cambia de idea
+        if (!esComentario && !lentas[k] && !COMUNES.has(entera) && entera.length >= 3 && Math.random() < 0.025) await this.falloIdea(i, entera);
         // a veces la palabra entera sale mal
         const sola = (texto.slice(k).match(/^[A-Za-zñ]+/) || [""])[0];
         const pFallo = rapida < 0.8 ? PERFIL.fallos * 0.5 : PERFIL.fallos;
@@ -497,6 +611,8 @@ class Documento {
         k++;
         continue;
       }
+      // simbolo equivocado (Shift/AltGr/tecla de al lado), se borra y se pone el bueno
+      if (!esComentario && !lentas[k] && SIMBOLO_MAL[c] && Math.random() < FALLO_SIMBOLO) await this.falloSimbolo(i, c);
       // al abrir ( [ { o comillas vs code pone ya el cierre y el cursor queda en medio
       if (pares.has(k) && !esComentario) {
         const cierre = texto[pares.get(k)];
