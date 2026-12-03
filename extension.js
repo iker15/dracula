@@ -273,7 +273,7 @@ function activate(context) {
     vscode.commands.executeCommand("setContext", "dracula.escribiendo", si);
     marcarPausa();
     bloquearTeclado(si);
-    if (si) item.show(); else item.hide();
+    item.hide();   // nada abajo a la izquierda (sale en el video)
   };
   context.subscriptions.push({ dispose: () => bloquearTeclado(false) });
   context.subscriptions.push(vscode.commands.registerCommand("dracula.nada", () => {}));

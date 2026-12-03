@@ -26,12 +26,39 @@ function marcarLentas(texto) {
   return lentas;
 }
 
-// animo: el ritmo cambia poco a poco (a ratos mas rapido, a ratos mas lento)
-let animo = 1;
-function cambiarAnimo() {
-  animo += (Math.random() - 0.5) * 0.3;
-  animo = Math.max(0.65, Math.min(1.5, animo));
+// ---- forma de escribir de Iker (perfil del escritor: test.py + suavizar con fluidez 0.75) ----
+const PERFIL = {
+  ms: { letra: 119, inicio: 178, mayus: 166, digito: 153, simbolo: 260, espacio: 187 },
+  sigma: 0.336,
+  inicio_linea: [219, 626], pensar: [433, 1164],
+  respirar: { cada: 45, ms: [712, 1307] },
+  fallos: 0.03, palabra: 0.111,
+  borrados: [0.458, 0.236, 0.069, 0.167, 0.069],
+  reaccion: [338, 713], tras_borrar: [104, 375],
+};
+const PENSAR = /^\s*(def |class |function |async |const |let |var |if |for |while |return|import |from |try|except|catch|else|elif|switch|export )/;
+// palabras que se escriben de memoria: muy rapido
+const COMUNES = new Set(("const let var function return this if else for while of in new class async await " +
+  "true false null undefined console log error warn import from export default try catch throw typeof " +
+  "def self print None True False and or not elif except with as pass lambda yield len range str int " +
+  "list dict set get map filter push length string number value id the de la el que en").split(" "));
+// teclas vecinas (QWERTY espanol) para los fallos de dedo
+const FILAS = ["1234567890", "qwertyuiop", "asdfghjklñ", "zxcvbnm,.-"];
+const VECINAS = {};
+FILAS.forEach((fila, f) => [...fila].forEach((c, i) => {
+  VECINAS[c] = [fila[i - 1], fila[i + 1], (FILAS[f - 1] || "")[i], (FILAS[f + 1] || "")[i]].filter((x) => x && /[a-zñ]/.test(x));
+}));
+
+// tempo: paseo suave alrededor de 1 (una persona cambia de ritmo a rachas, no tecla a tecla)
+let tempo = 1;
+function pulso() {
+  const u = 1 - Math.random(), v = Math.random();
+  const z = Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
+  tempo += (1 - tempo) * 0.04 + z * 0.025;
+  tempo = Math.max(0.8, Math.min(1.25, tempo));
+  return tempo;
 }
+const entre = (par) => azar(par[0], par[1]);
 // posicion de la palabra en la lista de sugerencias (-1 si no esta)
 // si vs code muestra otras palabras que encajan saltandose letras (como buffering con en) devuelve -2
 async function indiceSugerencia(uri, pos, prefijo, palabra) {
@@ -56,40 +83,27 @@ async function indiceSugerencia(uri, pos, prefijo, palabra) {
 }
 const azar = (a, b) => a + Math.random() * (b - a);
 
-// patrones generales de como teclea la gente (teclado espanol)
-const conShift = "!\"·$%&/()=?¿^*¨;:_>ABCDEFGHIJKLMNÑOPQRSTUVWXYZ";
-const conAltGr = "[]{}\\|@#~€¬";
-const izquierda = "qwertasdfgzxcvb12345";
-const parejasRapidas = ["de","en","es","er","re","la","el","ar","or","on","an","in","te","st","ri","ra","nt","co","ch","io","at","ur","se","ta","as","al","ad","ic","ro","ec","pr","im","po"];
-// tiempo al azar con forma de campana tirada a la derecha (casi siempre normal, a veces lento)
-function lognormal(mediana, dispersion) {
+// log-normal: la mayoria cerca de la media, de vez en cuando una tecla bastante mas lenta
+function lognormal(media, sigma) {
   const u = 1 - Math.random(), v = Math.random();
   const z = Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
-  return mediana * Math.exp(dispersion * z);
+  return media * Math.exp(sigma * z - sigma * sigma / 2);
 }
-const mano = (c) => izquierda.includes(c.toLowerCase()) ? "i" : "d";
 
-function retardoLetra(c, anterior, lenta, inicioPalabra) {
-  let t = lognormal(115, 0.35);
-  // parejas de letras muy comunes y cambio de mano: mas rapido
-  if (anterior && /[a-z]/i.test(anterior) && /[a-z]/i.test(c)) {
-    if (parejasRapidas.includes((anterior + c).toLowerCase())) t *= 0.65;
-    else if (mano(anterior) !== mano(c)) t *= 0.85;
-    else if (anterior.toLowerCase() === c.toLowerCase()) t *= 1.1;
-    else t *= 1.15;
-  }
-  if (inicioPalabra) t *= 1.35;
-  // teclas con shift o altgr cuestan mas
-  if (conShift.includes(c)) t += lognormal(110, 0.3);
-  if (conAltGr.includes(c)) t += lognormal(220, 0.3);
-  if (/[0-9]/.test(c)) t += lognormal(60, 0.3);
-  // pensar antes de lo de dentro de ( [ {
-  if (anterior && "([{".includes(anterior) && !")]}".includes(c)) t += lognormal(550, 0.35);
-  // strings de formato: mirar bien lo que se escribe
-  if (lenta && c !== "\"" && c !== "'") t += lognormal(170, 0.35);
-  // espacio: normal casi siempre, a veces se para a pensar
-  if (c === " ") t = Math.random() < 0.08 ? lognormal(750, 0.4) : lognormal(110, 0.4);
-  return t * animo;
+// espera antes de la tecla `sig` (la siguiente), como en el escritor
+// rapida < 1 mientras escribe una palabra de memoria (comun o ya escrita 2 veces)
+function retardoLetra(sig, anterior, lenta, rapida = 1) {
+  let k;
+  if (sig === " ") k = "espacio";
+  else if (/[0-9]/.test(sig)) k = "digito";
+  else if (/[A-ZÁÉÍÓÚÑ]/.test(sig)) k = "mayus";
+  else if (/[a-zñáéíóú_]/i.test(sig)) k = /\w/.test(anterior || "") ? "letra" : "inicio";
+  else k = "simbolo";
+  const f = k === "espacio" || k === "simbolo" ? 1 : rapida;
+  let t = lognormal(PERFIL.ms[k], PERFIL.sigma) * pulso() * f;
+  // strings de formato ("%Y-%m-%d", f"{x}"): mirar bien lo que se escribe
+  if (lenta && sig !== "\"" && sig !== "'") t += lognormal(170, 0.35);
+  return t;
 }
 
 // estado: lineas finales y lo que hay visible de cada una
@@ -109,6 +123,9 @@ class Documento {
     this.visible = lineas.map(() => false);
     this.contenido = lineas.map(() => "");
     this.base = doc.getText().length;
+    this.vistas = new Map();   // palabras ya escritas (la 3a vez ya sale de memoria)
+    this.desdePausa = 0;
+    this.arreglar = null;      // fallo a medio borrar { i, len } por si se corta
     // codigo que ya estaba en el archivo: se queda tal cual y solo se escribe lo nuevo
     if (existentes && !leerEstados()[this.clave]) {
       this.visible = existentes.slice();
@@ -125,6 +142,7 @@ class Documento {
         this.visible = e.visible;
         this.contenido = e.contenido;
         this.base = e.base;
+        this.arreglar = e.arreglar || null;
         reanudando = true;
       }
     }
@@ -137,7 +155,7 @@ class Documento {
   }
   guardar() {
     const todos = leerEstados();
-    todos[this.clave] = { codigo: this.lineas.join("\n"), visible: this.visible, contenido: this.contenido, base: this.base };
+    todos[this.clave] = { codigo: this.lineas.join("\n"), visible: this.visible, contenido: this.contenido, base: this.base, arreglar: this.arreglar };
     guardarEstados(todos);
   }
   borrarEstado() {
@@ -163,9 +181,91 @@ class Documento {
       ed.revealRange(new vscode.Range(fin, fin), vscode.TextEditorRevealType.InCenter);
     }
   }
+  // quita las ultimas n letras de la linea i
+  async quitar(i, n) {
+    reanudando = false;
+    const col = this.contenido[i].length - n;
+    const a = this.doc.positionAt(this.offset(i, col));
+    const b = this.doc.positionAt(this.offset(i, col + n));
+    const we = new vscode.WorkspaceEdit();
+    we.delete(this.doc.uri, new vscode.Range(a, b));
+    await vscode.workspace.applyEdit(we);
+    this.contenido[i] = this.contenido[i].slice(0, col);
+    this.guardar();
+    const ed = this.editor;
+    if (ed) ed.selection = new vscode.Selection(a, a);
+  }
+  // teclea algo (mal) al final de la linea i
+  async teclearMal(i, s) {
+    for (const c of s) {
+      const anterior = this.contenido[i].slice(-1);
+      await this.insertar(i, this.contenido[i].length, c);
+      this.contenido[i] += c;
+      this.guardar();
+      await dormir(retardoLetra(c, anterior, false));
+    }
+  }
+  // se da cuenta y borra (como Iker: muy rapido; 3 o mas deja pulsado retroceso)
+  async corregir(i, n, deGolpe) {
+    await dormir(entre(PERFIL.reaccion));
+    if (deGolpe) await this.quitar(i, n);   // ctrl+retroceso
+    else {
+      for (let k = 0; k < n; k++) {
+        await this.quitar(i, 1);
+        if (n >= 3) await dormir(k === 0 ? azar(110, 190) : azar(26, 40));
+        else await dormir(azar(45, 95));
+      }
+    }
+    this.arreglar = null;
+    this.guardar();
+    await dormir(entre(PERFIL.tras_borrar));
+  }
+  // fallo de letra en texto[k]: tecla vecina, doble, cambiadas u omitida; a veces sigue unas letras sin verlo
+  async falloLetra(i, texto, k) {
+    const c = texto[k], sig = texto[k + 1] || "";
+    const tipos = ["vecina", "vecina", "doble"];
+    if (/[a-zñ]/i.test(sig) && sig !== c) tipos.push("cambio", "omision", "omision");
+    const tipo = tipos[Math.floor(Math.random() * tipos.length)];
+    let malo, usa;
+    if (tipo === "vecina") {
+      const v = VECINAS[c.toLowerCase()];
+      if (!v || !v.length) return;
+      malo = v[Math.floor(Math.random() * v.length)];
+      if (c !== c.toLowerCase()) malo = malo.toUpperCase();
+      usa = 1;
+    } else if (tipo === "doble") { malo = c + c; usa = 1; }
+    else if (tipo === "cambio") { malo = sig + c; usa = 2; }
+    else { malo = sig; usa = 2; }
+    // cuantas letras borra: sale de como corrige Iker
+    let x = Math.random(), n = 1;
+    for (const [j, q] of PERFIL.borrados.entries()) { if ((x -= q) <= 0) { n = j + 1; break; } }
+    const mas = Math.max(0, n - malo.length);
+    if (mas > 0) malo += texto.slice(k + usa, k + usa + mas).split(/[^\wñ]/i)[0];
+    this.arreglar = { i, len: this.contenido[i].length };
+    await this.teclearMal(i, malo);
+    await this.corregir(i, malo.length, false);
+  }
+  // palabra entera mal (letra comida y a veces dos cambiadas): ctrl+retroceso y otra vez
+  async falloPalabra(i, palabra) {
+    const cs = [...palabra];
+    cs.splice(1 + Math.floor(Math.random() * (cs.length - 2)), 1);
+    if (cs.length > 3 && Math.random() < 0.5) {
+      const j = 1 + Math.floor(Math.random() * (cs.length - 2));
+      [cs[j], cs[j + 1]] = [cs[j + 1], cs[j]];
+    }
+    this.arreglar = { i, len: this.contenido[i].length };
+    await this.teclearMal(i, cs.join(""));
+    await this.corregir(i, cs.length, true);
+  }
   // crea la linea vacia y luego la escribe letra a letra (sangria de golpe)
   async escribirLinea(i, sin) {
     const texto = sin !== undefined ? sin : this.lineas[i];
+    // se corto en mitad de un fallo: quita lo mal escrito
+    if (this.arreglar && this.arreglar.i === i && this.contenido[i].length > this.arreglar.len) {
+      await this.quitar(i, this.contenido[i].length - this.arreglar.len);
+      this.arreglar = null;
+      this.guardar();
+    }
     if (this.visible[i]) {
       // ya escrita entera o a medias (si se corto)
       if (this.contenido[i] === texto || this.contenido[i] === this.lineas[i]) return;
@@ -184,22 +284,34 @@ class Documento {
     const lentas = marcarLentas(texto);
     // pausa para pensar antes de la linea, mas larga si es complicada
     const dificil = /[(){}\[\]%=]/.test(texto) && texto.trim().length > 25;
-    await dormir(dificil && Math.random() < 0.5 ? azar(700, 1600) : azar(120, 500));
+    await dormir(PENSAR.test(texto) || dificil ? entre(PERFIL.pensar) : entre(PERFIL.inicio_linea));
+    const esComentario = /^(#|\/\/)/.test(texto.trim());
+    let rapida = 1;
     let k = this.contenido[i].length;
     while (k < texto.length) {
       const c = texto[k];
       const anterior = this.contenido[i].slice(-1);
       const inicioPalabra = /\w/.test(c) && !/\w/.test(anterior || "");
-      if (inicioPalabra) cambiarAnimo();
+      if (inicioPalabra) {
+        // palabras tipicas o ya escritas varias veces: de memoria, mas rapido y con menos fallos
+        const entera = (texto.slice(k).match(/^[A-Za-zñ_$][\wñ$]*/) || [""])[0];
+        const veces = this.vistas.get(entera) || 0;
+        rapida = COMUNES.has(entera) || veces >= 2 ? azar(0.55, 0.7) : veces === 1 ? 0.85 : 1;
+        this.vistas.set(entera, veces + 1);
+        // a veces la palabra entera sale mal
+        const sola = (texto.slice(k).match(/^[A-Za-zñ]+/) || [""])[0];
+        const pFallo = rapida < 0.8 ? PERFIL.fallos * 0.5 : PERFIL.fallos;
+        if (!lentas[k] && sola.length >= 5 && Math.random() < pFallo * sola.length * PERFIL.palabra) await this.falloPalabra(i, sola);
+      } else if (!/[\w$]/.test(c)) rapida = 1;
       // autocompletado con ctrl+espacio el 90% de las veces; las palabras muy cortas a mano
-      const palabra = inicioPalabra && !lentas[k] && !/^(#|\/\/)/.test(texto.trim()) ? (texto.slice(k).match(/^[A-Za-z_]\w*/) || [""])[0] : "";
+      const palabra = inicioPalabra && !lentas[k] && !esComentario ?(texto.slice(k).match(/^[A-Za-z_]\w*/) || [""])[0] : "";
       if (palabra.length >= 5) {
         let n = 2 + Math.floor(Math.random() * 2);
         for (const l of palabra.slice(0, n)) {
           await this.insertar(i, this.contenido[i].length, l);
           this.contenido[i] += l;
           this.guardar();
-          await dormir(azar(60, 140) * animo);
+          await dormir(azar(60, 140) * tempo);
         }
         k += n;
         let pos = this.doc.positionAt(this.offset(i, this.contenido[i].length));
@@ -210,7 +322,7 @@ class Documento {
           await this.insertar(i, this.contenido[i].length, l);
           this.contenido[i] += l;
           this.guardar();
-          await dormir(azar(60, 140) * animo);
+          await dormir(azar(60, 140) * tempo);
           n++; k++;
           pos = this.doc.positionAt(this.offset(i, this.contenido[i].length));
           idx = await indiceSugerencia(this.doc.uri, pos, palabra.slice(0, n), palabra);
@@ -237,13 +349,21 @@ class Documento {
         k += palabra.length - n;
         continue;
       }
+      // fallo de dedo en esta letra (se borra y se vuelve a escribir bien)
+      const pFallo = rapida < 0.8 ? PERFIL.fallos * 0.5 : PERFIL.fallos;
+      if (/[a-zñ]/i.test(c) && !lentas[k] && Math.random() < pFallo * (1 - PERFIL.palabra)) await this.falloLetra(i, texto, k);
       await this.insertar(i, this.contenido[i].length, c);
       this.contenido[i] += c;
       this.guardar();
-      await dormir(retardoLetra(c, anterior, lentas[k], inicioPalabra));
+      await dormir(retardoLetra(texto[k + 1] || c, c, lentas[k + 1], rapida));
+      // de vez en cuando respira
+      if (++this.desdePausa > azar(PERFIL.respirar.cada * 0.6, PERFIL.respirar.cada * 1.5)) {
+        this.desdePausa = 0;
+        await dormir(entre(PERFIL.respirar.ms));
+      }
       k++;
     }
-    await dormir(azar(150, 450));
+    await dormir(azar(150, 600));
   }
   // escribe un trozo dentro de una linea ya escrita
   async completar(i, col, trozo) {
@@ -258,7 +378,7 @@ class Documento {
       this.contenido[i] = this.contenido[i].slice(0, col) + c + this.contenido[i].slice(col);
       col++;
       this.guardar();
-      await dormir(retardoLetra(c, anterior, false, false));
+      await dormir(retardoLetra(c, anterior, false));
     }
   }
 }
