@@ -71,6 +71,31 @@ const CONTEXTO = {
 // fallos de simbolo (8 por cada 100 simbolos medidos; aqui la mitad): Shift soltado antes de tiempo,
 // AltGr con la tecla de al lado, o la tecla vecina de la fila de numeros
 const FALLO_SIMBOLO = 0.04;
+// errores que se descubren tarde (entre los dos, mas o menos uno cada 15-20 lineas):
+// olvidar los ":" de un def/if/for (se ve al pulsar enter) y escribir mal un nombre al definirlo
+// (se arregla al volver a escribirlo bien mas abajo)
+const OLVIDO_DOS_PUNTOS = 0.12;
+// nombres mal escritos: no todas las variables, solo unas pocas por archivo
+// (2-4 variables: 1 · 5-7: 2 · 8-10: 3 ... ; con una sola variable, ninguna)
+const RE_DEFINE = /^(\s*)([A-Za-z_][A-Za-z0-9_]{4,})(\s*=(?!=))/;
+function sitiosErrata(nombre) {
+  const r = [];
+  for (let j = 1; j < nombre.length - 2; j++) if (/[a-z]/.test(nombre[j]) && /[a-z]/.test(nombre[j + 1]) && nombre[j] !== nombre[j + 1]) r.push(j);
+  return r;
+}
+function elegirErratas(lineas) {
+  const vistos = new Set(), candidatas = [];
+  lineas.forEach((l, i) => {
+    const m = l.match(RE_DEFINE);
+    if (!m || vistos.has(m[2])) return;
+    vistos.add(m[2]);
+    if (!COMUNES.has(m[2]) && sitiosErrata(m[2]).length) candidatas.push(i);
+  });
+  const n = candidatas.length;
+  const cuantas = n < 2 ? 0 : Math.max(1, Math.floor((n + 1) / 3));
+  for (let j = n - 1; j > 0; j--) { const x = Math.floor(Math.random() * (j + 1)); [candidatas[j], candidatas[x]] = [candidatas[x], candidatas[j]]; }
+  return new Set(candidatas.slice(0, cuantas));
+}
 const SIMBOLO_MAL = {
   "(": ["8", ")", "/"], ")": ["9", "(", "="], "=": ["0", ")"], "\"": ["2", "·"], ":": [".", ";"], ";": [",", ":"],
   "_": ["-"], "?": ["'"], "/": ["7", "("], ">": ["<"], "*": ["+"], "!": ["1"], "[": ["{"], "]": ["}"],
@@ -201,6 +226,9 @@ class Documento {
     this.vistas = new Map();   // palabras ya escritas (la 3a vez ya sale de memoria)
     this.desdePausa = 0;
     this.arreglar = null;      // fallo a medio borrar { i, len } por si se corta
+    this.erratas = [];         // nombres escritos mal que aun no ha visto { i, col, malo, bueno }
+    this.marcadas = elegirErratas(lineas);   // lineas donde va a escribir mal el nombre
+    this.olvido = null;        // cabecera a la que le faltan los ":" { i }
     // codigo que ya estaba en el archivo: se queda tal cual y solo se escribe lo nuevo
     if (existentes && !leerEstados()[this.clave]) {
       this.visible = existentes.slice();
@@ -219,6 +247,9 @@ class Documento {
         this.colas = e.colas || lineas.map(() => "");
         this.base = e.base;
         this.arreglar = e.arreglar || null;
+        this.erratas = e.erratas || [];
+        this.marcadas = new Set(e.marcadas || []);
+        this.olvido = e.olvido || null;
         reanudando = true;
       }
     }
@@ -231,7 +262,7 @@ class Documento {
   }
   guardar() {
     const todos = leerEstados();
-    todos[this.clave] = { codigo: this.lineas.join("\n"), visible: this.visible, contenido: this.contenido, colas: this.colas, base: this.base, arreglar: this.arreglar };
+    todos[this.clave] = { codigo: this.lineas.join("\n"), visible: this.visible, contenido: this.contenido, colas: this.colas, base: this.base, arreglar: this.arreglar, erratas: this.erratas, marcadas: [...this.marcadas], olvido: this.olvido };
     guardarEstados(todos);
   }
   borrarEstado() {
@@ -274,20 +305,32 @@ class Documento {
   async acercar(pos) {
     const ed = this.editor;
     if (!ed) return;
+    // como una persona con las flechas: antes mira a donde va; los primeros toques sueltos, si es lejos
+    // deja la tecla pulsada (repeticion del teclado, sin ir a tope), frena con toques al llegar y
+    // a veces se pasa una o dos y vuelve
     const mover = async (desde, hasta, poner) => {
       const n = Math.abs(hasta - desde);
       if (n <= 1) return;
       const paso = hasta > desde ? 1 : -1;
-      let rafaga = 0;
-      for (let j = 1; j <= n; j++) {
+      await dormir(azar(250, 550) * (n > 10 ? 1.4 : 1));
+      const sueltos = 2 + Math.floor(Math.random() * 3);
+      const pasarse = n > 5 && Math.random() < 0.25 ? 1 + Math.floor(Math.random() * 2) : 0;
+      const total = n + pasarse;
+      for (let j = 1; j <= total; j++) {
         poner(desde + paso * j);
-        const t = j / n;
-        let ms = azar(30, 55) * (0.55 + 0.9 * (1 - Math.sin(Math.PI * t)));
-        if (rafaga > 0) { rafaga--; ms = azar(14, 24); }
-        else if (n > 6 && Math.random() < 0.12) rafaga = Math.floor(azar(3, 9));
-        else if (Math.random() < 0.05) ms += azar(120, 320);
+        const quedan = total - j;
+        let ms;
+        if (n <= 8 || j <= sueltos) ms = azar(95, 175);            // toques sueltos
+        else if (quedan <= 3) ms = azar(120, 220);                 // frena al llegar
+        else ms = azar(55, 85);                                    // tecla pulsada
+        if (Math.random() < 0.04) ms += azar(150, 400);            // duda un momento
         await dormir(ms);
       }
+      if (pasarse) {
+        await dormir(azar(200, 420));
+        for (let j = 1; j <= pasarse; j++) { poner(desde + paso * (total - j)); await dormir(azar(110, 190)); }
+      }
+      await dormir(azar(120, 300));
     };
     const inicio = ed.selection.active;
     await mover(inicio.line, pos.line, (l) => {
@@ -297,10 +340,12 @@ class Documento {
     });
     const ahora = ed.selection.active;
     if (ahora.line === pos.line) {
-      await mover(ahora.character, pos.character, (c) => {
-        const p = new vscode.Position(pos.line, c);
-        ed.selection = new vscode.Selection(p, p);
-      });
+      const largo = this.doc.lineAt(pos.line).text.length;
+      const ir = (c) => { const p = new vscode.Position(pos.line, c); ed.selection = new vscode.Selection(p, p); };
+      const n = Math.abs(pos.character - ahora.character);
+      // al final o al principio de la linea: tecla Fin / Inicio de un golpe
+      if (n > 3 && (pos.character === largo || pos.character === 0)) { await dormir(azar(200, 450)); ir(pos.character); await dormir(azar(150, 300)); }
+      else await mover(ahora.character, pos.character, ir);
     }
   }
   async insertar(i, col, texto, cursor) {
@@ -453,7 +498,24 @@ class Documento {
   }
   // crea la linea vacia y luego la escribe letra a letra (sangria de golpe)
   async escribirLinea(i, sin) {
-    const texto = sin !== undefined ? sin : this.lineas[i];
+    let texto = sin !== undefined ? sin : this.lineas[i];
+    // errata que se descubre tarde: al definir una variable escribe el nombre mal (dos letras cambiadas
+    // o la tecla de al lado), no se da cuenta y lo arregla cuando mas abajo lo escribe bien
+    const def = texto.match(RE_DEFINE);
+    if (!this.visible[i] && sin === undefined && this.marcadas.has(i) && def) {
+      this.marcadas.delete(i);
+      const bueno = def[2], cs = [...bueno];
+      const sitios = sitiosErrata(bueno);
+      if (sitios.length) {
+        const j = sitios[Math.floor(Math.random() * sitios.length)];
+        const v = VECINAS[cs[j]];
+        if (Math.random() < 0.6 || !v || !v.length) [cs[j], cs[j + 1]] = [cs[j + 1], cs[j]];
+        else cs[j] = v[Math.floor(Math.random() * v.length)];
+        const malo = cs.join("");
+        texto = def[1] + malo + texto.slice(def[1].length + bueno.length);
+        this.erratas.push({ i, col: def[1].length, malo, bueno });
+      }
+    }
     // se corto en mitad de un fallo: quita lo mal escrito
     if (this.arreglar && this.arreglar.i === i && this.contenido[i].length > this.arreglar.len) {
       await this.quitar(i, this.contenido[i].length - this.arreglar.len);
@@ -492,6 +554,15 @@ class Documento {
               if (this.contenido[i].length > comun) await dormir(azar(90, 180));
             }
           }
+          // se olvido los ":" de arriba: el enter no ha metido la sangria, se da cuenta,
+          // sube a ponerlos y vuelve (la sangria la mete luego con el tabulador)
+          if (this.olvido && this.olvido.i === p && texto.match(/^\s*/)[0].length > this.lineas[p].match(/^\s*/)[0].length) {
+            await dormir(azar(500, 1300));
+            await this.completar(p, this.contenido[p].length, ":");
+            this.olvido = null;
+            this.guardar();
+            await dormir(azar(200, 450));
+          }
         }
       }
     }
@@ -520,7 +591,14 @@ class Documento {
     let rapida = 1;
     let corte = -1;
     let k = this.contenido[i].length;
-    while (k < texto.length) {
+    // a veces se olvida los ":" del final de un def/if/for... (se da cuenta en la linea de abajo)
+    let fin = texto.length;
+    if (this.contenido[i].trim() === "" && !this.olvido && sin === undefined && /^\s*(def|class|if|elif|else|for|while|try|except|finally|with)\b[^#]*:$/.test(texto) && Math.random() < OLVIDO_DOS_PUNTOS) {
+      fin = texto.length - 1;
+      this.olvido = { i };
+      this.guardar();
+    }
+    while (k < fin) {
       const c = texto[k];
       const anterior = this.contenido[i].slice(-1);
       const inicioPalabra = /\w/.test(c) && !/\w/.test(anterior || "");
@@ -555,7 +633,9 @@ class Documento {
         if (!lentas[k] && sola.length >= 5 && Math.random() < pFallo * sola.length * PERFIL.palabra) await this.falloPalabra(i, sola);
       } else if (!/[\w$]/.test(c)) rapida = 1;
       // autocompletado con ctrl+espacio el 90% de las veces; las palabras muy cortas a mano
-      const palabra = inicioPalabra && !lentas[k] && !esComentario ?(texto.slice(k).match(/^[A-Za-z_]\w*/) || [""])[0] : "";
+      // las palabras clave (return, import, while...) se escriben a mano, salen de memoria
+      const suelta = inicioPalabra && !lentas[k] && !esComentario ? (texto.slice(k).match(/^[A-Za-z_]\w*/) || [""])[0] : "";
+      const palabra = CLAVES.has(suelta) ? "" : suelta;
       if (palabra.length >= 5) {
         let n = 2 + Math.floor(Math.random() * 2);
         for (const l of palabra.slice(0, n)) {
@@ -639,6 +719,53 @@ class Documento {
       k++;
     }
     await dormir(azar(150, 600));
+    // acaba de escribir bien un nombre que mas arriba puso mal: se da cuenta y sube a arreglarlo
+    if (this.contenido[i] === texto)
+      for (const e of [...this.erratas]) if (e.i !== i && new RegExp("(?<![\\w])" + e.bueno + "(?![\\w])").test(texto)) await this.arreglarErrata(e);
+  }
+  // va a la palabra mal escrita, borra desde la primera letra mal y escribe el resto bien
+  async arreglarErrata(e) {
+    this.erratas = this.erratas.filter((x) => x !== e);
+    this.guardar();
+    if (!e || this.contenido[e.i].slice(e.col, e.col + e.malo.length) !== e.malo) return;
+    let p = 0;
+    while (p < e.malo.length && e.malo[p] === e.bueno[p]) p++;
+    await dormir(azar(500, 1200));
+    const finCol = e.col + e.malo.length;
+    await this.acercar(this.doc.positionAt(this.offset(e.i, finCol)));
+    await dormir(azar(250, 500));
+    for (let n = finCol; n > e.col + p; n--) {
+      const a = this.doc.positionAt(this.offset(e.i, n - 1)), b = this.doc.positionAt(this.offset(e.i, n));
+      const we = new vscode.WorkspaceEdit();
+      we.delete(this.doc.uri, new vscode.Range(a, b));
+      await this.aplicar(we);
+      this.contenido[e.i] = this.contenido[e.i].slice(0, n - 1) + this.contenido[e.i].slice(n);
+      this.guardar();
+      const ed = this.editor;
+      if (ed) ed.selection = new vscode.Selection(a, a);
+      await dormir(azar(60, 110));
+    }
+    await dormir(entre(PERFIL.tras_borrar));
+    let col = e.col + p;
+    for (const c of e.bueno.slice(p)) {
+      const anterior = this.contenido[e.i][col - 1];
+      await this.insertar(e.i, col, c);
+      this.contenido[e.i] = this.contenido[e.i].slice(0, col) + c + this.contenido[e.i].slice(col);
+      col++;
+      this.guardar();
+      await dormir(retardoLetra(c, anterior, false));
+    }
+    await dormir(azar(300, 700));
+  }
+  // antes de acabar: lo que se quedo sin arreglar (los ":" o un nombre mal) se arregla ya
+  async arreglarPendientes() {
+    if (this.olvido) {
+      const p = this.olvido.i;
+      this.olvido = null;
+      if (this.contenido[p] + ":" === this.lineas[p]) { await dormir(azar(500, 1000)); await this.completar(p, this.contenido[p].length, ":"); }
+      this.guardar();
+    }
+    while (this.erratas.length) await this.arreglarErrata(this.erratas[0]);
   }
   // a veces, antes de usar algo definido lejos (datos, una funcion), sube a mirarlo con las flechas,
   // lo selecciona un momento y vuelve
@@ -858,6 +985,7 @@ async function escribirPlan(doc, codigo, aplazarFinal, existentes) {
       if (comentario(i)) await dormir(azar(600, 1100));
       await D.escribirLinea(i);
     }
+    await D.arreglarPendientes();
     D.borrarEstado();
     D.soltar();
   };
