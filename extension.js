@@ -48,14 +48,7 @@ async function asegurarModelo(dir, discreto) {
   try { await descargando; } finally { descargando = null; }
 }
 
-const REGLAS_LOCAL = [
-  "No hagas nada que no pida el enunciado ni inventes nada.",
-  "Todos los import van arriba del todo.",
-  "Haz print del resultado cuando pida mostrar, contar o calcular.",
-  "Usa seaborn (sns) si el enunciado lo nombra o pide hue.",
-  "Termina las graficas con plt.show().",
-  "Variables en espanol con nombres claros en minuscula y con guiones bajos (como precios_con_descuento o array_de_coches), nunca x1, ar1 ni abreviaturas.",
-].join("\n");
+const REGLAS_LOCAL = "Rules: do ONLY what the exercise asks (no extra plots, prints, messages or steps); new variable names must be simple Spanish in snake_case, never English, x1 or abbreviations; print the result when it asks to show, count or calculate; use seaborn (sns) if the exercise names it or asks for hue.";
 
 // sin internet: va ejercicio a ejercicio; mientras escribe uno ya piensa el siguiente
 async function resolverLocal(dirModelo, l) {
@@ -219,6 +212,13 @@ const ATAJOS = [
   { key: "insert", command: "dracula.pausa", when: "dracula.escribiendo" },
   { key: "alt+numpad_add", command: "dracula.masRapido", when: "dracula.escribiendo" },
   { key: "alt+numpad_subtract", command: "dracula.masLento", when: "dracula.escribiendo" },
+  // mientras escribe (y no esta en pausa) estas teclas no hacen nada; las letras se bloquean aparte con el comando type
+  ...["backspace", "delete", "enter", "tab", "shift+tab", "escape", "space", "up", "down", "left", "right", "home", "end", "pageup", "pagedown",
+    "ctrl+backspace", "ctrl+delete", "ctrl+enter", "ctrl+shift+enter", "shift+enter", "ctrl+v", "ctrl+shift+v", "ctrl+x", "ctrl+z", "ctrl+y", "ctrl+shift+z",
+    "ctrl+shift+k", "ctrl+l", "ctrl+d", "ctrl+a", "ctrl+7", "ctrl+/", "ctrl+]", "ctrl+[", "alt+up", "alt+down", "shift+alt+up", "shift+alt+down",
+    "ctrl+left", "ctrl+right", "ctrl+home", "ctrl+end", "shift+up", "shift+down", "shift+left", "shift+right", "shift+home", "shift+end",
+    "ctrl+shift+left", "ctrl+shift+right", "ctrl+space", "ctrl+i", "shift+alt+f", "ctrl+k ctrl+f"]
+    .map((key) => ({ key, command: "dracula.nada", when: "dracula.escribiendo && !dracula.pausado" })),
 ];
 function ponerAtajos(context) {
   try {
@@ -254,17 +254,35 @@ function activate(context) {
   item.command = "dracula.pausa";
   context.subscriptions.push(item);
 
+  // bloqueo del teclado: mientras escribe, lo que tecleas no entra (salvo en pausa)
+  // el motor escribe con ediciones directas, asi que esto no le afecta
+  let bloqueo = [];
+  const bloqueado = () => M.estado().escribiendo && !M.estado().pausado;
+  const bloquearTeclado = (si) => {
+    bloqueo.forEach((d) => d.dispose());
+    bloqueo = [];
+    if (!si) return;
+    for (const cmd of ["type", "compositionType", "replacePreviousChar"]) {
+      try { bloqueo.push(vscode.commands.registerCommand(cmd, (args) => { if (!bloqueado()) return vscode.commands.executeCommand("default:" + cmd, args); })); } catch (e) {}
+    }
+  };
+  const marcarPausa = () => vscode.commands.executeCommand("setContext", "dracula.pausado", M.estado().pausado);
+
   const ocupado = (si) => {
     M.set({ escribiendo: si, pausado: false });
     vscode.commands.executeCommand("setContext", "dracula.escribiendo", si);
+    marcarPausa();
+    bloquearTeclado(si);
     if (si) item.show(); else item.hide();
   };
+  context.subscriptions.push({ dispose: () => bloquearTeclado(false) });
+  context.subscriptions.push(vscode.commands.registerCommand("dracula.nada", () => {}));
 
   context.subscriptions.push(vscode.commands.registerCommand("dracula.descargarModelo", async () => {
     try { await asegurarModelo(path.join(almacen, "modelo")); vscode.window.showInformationMessage("Dracula: modelo listo para usar sin internet"); }
     catch (e) { vscode.window.showErrorMessage("Dracula: " + e.message); }
   }));
-  context.subscriptions.push(vscode.commands.registerCommand("dracula.pausa", () => { if (M.estado().escribiendo) M.set({ pausado: !M.estado().pausado }); }));
+  context.subscriptions.push(vscode.commands.registerCommand("dracula.pausa", () => { if (M.estado().escribiendo) { M.set({ pausado: !M.estado().pausado }); marcarPausa(); } }));
   context.subscriptions.push(vscode.commands.registerCommand("dracula.masRapido", () => M.set({ velocidad: 0.25 })));
   context.subscriptions.push(vscode.commands.registerCommand("dracula.masLento", () => M.set({ velocidad: -0.25 })));
 

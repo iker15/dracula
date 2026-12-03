@@ -105,15 +105,69 @@ function pulirPython(codigo, enunciado, existente) {
     return l;
   });
 
+  // si el enunciado no pide ninguna grafica concreta, fuera todas (decir "para un grafico" de contexto no cuenta)
+  const pideGrafica = /boxplot|scatter|heatmap|histogram|barplot|countplot|lineplot|pairplot|violinplot|kdeplot|subplots|dashboard|tarta|sns\.|plt\.|visualiz|dibuj|graf[ií]ca\b|haz un gr[aá]fico|crea un gr[aá]fico|gr[aá]fico de (barras|lineas|líneas|dispersion|dispersión|tarta|sectores)/i.test(enunciado);
+  if (!pideGrafica && !/\b(sns|plt)\.\w+\(/.test(existente)) {
+    const quedan = [];
+    let abiertos = 0;
+    for (const l of lineas) {
+      if (abiertos > 0 || /^\s*(sns|plt|fig|axes|ax)\b[\w.,\s\[\]]*[.=(]/.test(l) && /\b(sns|plt|fig|axes|ax)\b/.test(l) && !/^\s*\w+\s*=\s*(?!.*\b(plt|sns)\.)/.test(l)) {
+        abiertos += (l.match(/[([{]/g) || []).length - (l.match(/[)\]}]/g) || []).length;
+        if (abiertos < 0) abiertos = 0;
+        continue;
+      }
+      quedan.push(l);
+    }
+    lineas = quedan.filter((l) => !/^\s*import (seaborn|matplotlib\.pyplot)\b/.test(l));
+  }
+
   // graficas: fuera titulos, etiquetas, tamano y tight_layout si el enunciado no los pide
   if (!pide("titulo", "título", "title")) lineas = lineas.filter((l) => !/(plt\.title|\.set_title|plt\.suptitle)\(/.test(l));
-  if (!pide("etiqueta", "label", "eje x", "eje y")) lineas = lineas.filter((l) => !/(plt\.[xy]label|\.set_[xy]label)\(/.test(l));
+  if (!pide("etiqueta", "label", "nombre de los ejes", "titulo de los ejes", "título de los ejes")) lineas = lineas.filter((l) => !/(plt\.[xy]label|\.set_[xy]label)\(/.test(l));
   if (!pide("tight_layout")) lineas = lineas.filter((l) => !/plt\.tight_layout\(/.test(l));
   if (!pide("figsize", "tamano", "tamaño")) {
     lineas = lineas.filter((l) => !/^\s*plt\.figure\(\s*figsize\s*=.*\)\s*$/.test(l));
     lineas = lineas.map((l) => l.replace(/,\s*figsize\s*=\s*\([^)]*\)/, ""));
   }
 
+  // codigo repetido: si el modelo escribe dos veces el mismo bloque (bucle, if, def) o la misma asignacion, se queda el primero
+  {
+    const bloques = [];
+    for (const l of lineas) {
+      if (bloques.length && (/^\s+\S/.test(l) || (!l.trim() && false))) bloques[bloques.length - 1].push(l);
+      else bloques.push([l]);
+    }
+    const vistos = new Set();
+    const fuera = new Set();
+    bloques.forEach((b, i) => {
+      const cab = b[0];
+      const texto = b.map((l) => l.trimEnd()).join("\n").trim();
+      if (!texto) return;
+      const asig = cab.match(/^(\w+)\s*=(?!=)(.*)$/);
+      const repetible = b.length > 1 || (asig && !new RegExp("\\b" + asig[1] + "\\b").test(asig[2]));
+      if (repetible && vistos.has(texto)) {
+        fuera.add(i);
+        // un print de titulo justo encima del bloque repetido tambien sobra
+        for (let j = i - 1; j >= 0; j--) {
+          const t = bloques[j].join("").trim();
+          if (!t) continue;
+          if (bloques[j].length === 1 && /^print\((f?["'][^"']*["'])?\)$/.test(t)) fuera.add(j);
+          break;
+        }
+      }
+      vistos.add(texto);
+    });
+    lineas = bloques.filter((b, i) => !fuera.has(i)).flat();
+  }
+
+  // la curva kde encima del histograma solo si el enunciado la pide
+  if (!pide("kde", "densidad")) lineas = lineas.map((l) => l.replace(/,\s*kde\s*=\s*True/, "").replace(/kde\s*=\s*True\s*,\s*/, ""));
+
+  // un array de enteros copiado y luego dividido con /= rompe en numpy: la copia se hace en decimales
+  for (let i = 0; i < lineas.length; i++) {
+    const m = lineas[i].match(/^(\s*)(\w+)\s*=\s*(\w+)\.copy\(\)\s*$/);
+    if (m && lineas.some((l) => new RegExp("^\\s*" + m[2] + "\\b.*\\/=").test(l))) lineas[i] = m[1] + m[2] + " = " + m[3] + ".astype(float)";
+  }
   // si hay grafica y falta plt.show, se pone al final
   const todo = lineas.join("\n");
   if (/\b(sns|plt)\.\w+\(/.test(todo) && !/plt\.show\(/.test(todo) && !/plt\.show\(/.test(existente)) {
@@ -177,25 +231,125 @@ function resumir(codigo) {
   return codigo.split("\n").filter((l) => /^(import |from |def |class |[A-Za-z_]\w*\s*=[^=])/.test(l)).map((l) => (l.length > 120 ? l.slice(0, 120) + "..." : l)).join("\n");
 }
 
+// nombres en espanol que el modelo usa en vez de inventarlos en ingles (va al final del mensaje para que pese mas)
+const VOCABULARIO = "IMPORTANT: every new variable you create MUST have a Spanish name, never English. Use names like these: " +
+  "matriz_correlacion, valores_nulos, tabla_dinamica, total, suma_total, media, media_por_grupo, promedio, resultado, filtrado, datos_filtrados, " +
+  "agrupado, conteo, cantidad, lista, lista_ordenada, maximo, minimo, precio, precios, ventas, fila, columna, fecha, dia_semana, " +
+  "union, tabla, porcentaje, desviacion, diferencia, nuevo_valor, encontrado, contador, indice, elemento, mayores, menores, " +
+  "unidos, sin_duplicados, ordenado, primeros, ultimos. Keep exactly the names already given in the exercise. Do not add anything the exercise does not ask for.";
+
+// funciones de python definidas en un codigo: nombre -> "nombre(parametros)"
+function funcionesDe(codigo) {
+  const r = {};
+  for (const m of codigo.matchAll(/^def\s+(\w+)\s*\(([^)]*)\)/gm)) r[m[1]] = m[1] + "(" + m[2].trim() + ")";
+  return r;
+}
+
+// a que archivo manda el enunciado cada funcion ("en calculos.py ... funcion valor_total(...)")
+function duenosEnunciado(enunciado) {
+  const r = {};
+  for (const l of enunciado.split(/\r?\n/)) {
+    const a = l.match(/([\w\-\/]+\.py)\b/);
+    if (!a) continue;
+    for (const m of l.matchAll(/\b(\w+)\s*\(/g)) if (!r[m[1]]) r[m[1]] = normal(a[1]);
+  }
+  return r;
+}
+
+// indice para el modelo: que funciones y variables hay ya y en que archivo
+function indiceHecho(hechos) {
+  const lineas = [];
+  for (const [ruta, c] of Object.entries(hechos)) {
+    if (!ruta.endsWith(".py")) continue;
+    const mod = ruta.replace(/\.py$/, "").replace(/\//g, ".");
+    for (const f of Object.values(funcionesDe(c))) lineas.push("- funcion " + f + " en " + ruta + " (se importa: from " + mod + " import " + f.split("(")[0] + ")");
+    for (const m of c.matchAll(/^([a-z_]\w*)\s*=[^=]/gm)) lineas.push("- variable " + m[1] + " en " + ruta);
+  }
+  return [...new Set(lineas)].join("\n");
+}
+
+// arreglos entre archivos: funciones repetidas, imports al archivo equivocado y variables que pisan funciones
+function arreglarEntreArchivos(ruta, codigo, existente, definidas, duenos) {
+  if (!ruta.endsWith(".py")) return codigo;
+  const yaAqui = funcionesDe(existente);
+  // bloques de primer nivel
+  const bloques = [];
+  for (const l of codigo.split("\n")) {
+    if (bloques.length && /^\s+\S/.test(l)) bloques[bloques.length - 1].push(l);
+    else bloques.push([l]);
+  }
+  const vistas = new Set();
+  const quedan = bloques.filter((b) => {
+    const m = b[0].match(/^def\s+(\w+)\s*\(/);
+    if (!m) return true;
+    const n = m[1];
+    if (yaAqui[n] || vistas.has(n)) return false;
+    // si el enunciado la pone en otro archivo, aqui sobra
+    if (duenos[n] && duenos[n] !== ruta) return false;
+    if (!duenos[n] && definidas[n] && definidas[n] !== ruta) return false;
+    vistas.add(n);
+    return true;
+  });
+  let lineas = quedan.flat();
+  // imports desde el archivo donde de verdad esta cada funcion
+  const modDe = (n) => { const r = duenos[n] || definidas[n]; return r ? r.replace(/\.py$/, "").replace(/\//g, ".") : null; };
+  lineas = lineas.flatMap((l) => {
+    const m = l.match(/^from\s+([\w.]+)\s+import\s+(.+)$/);
+    if (!m || m[2].includes("(")) return [l];
+    const grupos = {};
+    for (const n of m[2].split(",").map((x) => x.trim()).filter(Boolean)) {
+      const nombre = n.split(/\s+as\s+/)[0];
+      const mod = (definidas[nombre] || duenos[nombre]) ? modDe(nombre) : m[1];
+      (grupos[mod] = grupos[mod] || []).push(n);
+    }
+    return Object.entries(grupos).map(([mod, ns]) => "from " + mod + " import " + ns.join(", "));
+  });
+  // una variable que se llama igual que una funcion la pisa: se renombra
+  const funciones = new Set([...Object.keys(definidas), ...Object.keys(funcionesDe(lineas.join("\n")))]);
+  for (let i = 0; i < lineas.length; i++) {
+    const m = lineas[i].match(/^(\s*)(\w+)\s*=\s*(\w+)\(/);
+    if (!m || m[2] !== m[3] || !funciones.has(m[2])) continue;
+    const viejo = m[2], nuevo = "lista_" + viejo;
+    lineas[i] = lineas[i].replace(new RegExp("^(\\s*)" + viejo), "$1" + nuevo);
+    for (let j = i + 1; j < lineas.length; j++) lineas[j] = lineas[j].replace(new RegExp("\\b" + viejo + "\\b(?!\\s*\\()", "g"), nuevo);
+  }
+  // comentario que solo es el nombre del archivo (# mainpy)
+  const solo = ruta.split("/").pop().replace(/\W/g, "").toLowerCase();
+  lineas = lineas.filter((l) => { const m = l.match(/^\s*#\s*(.*)$/); return !m || m[1].replace(/\W/g, "").toLowerCase() !== solo; });
+  while (lineas.length && !lineas[0].trim()) lineas.shift();
+  return lineas.join("\n");
+}
+
 async function resolverEjercicio(dir, carpeta, archivoActual, ejercicio, reglas, hechos, proyecto) {
   await cargar(dir);
   const actual = normal(path.relative(carpeta, archivoActual));
   // el proyecto se lee una sola vez al principio; lo que va escribiendo no se vuelve a leer entero
   if (proyecto === undefined) proyecto = leerContexto(carpeta, archivoActual);
-  const yaHecho = Object.entries(hechos).map(([r, c]) => [r, resumir(c)]).filter(([, c]) => c).map(([r, c]) => "### " + r + "\n" + c).join("\n\n");
-  const base = (proyecto ? "CODIGO DEL PROYECTO:\n" + proyecto + "\n\n" : "") + (yaHecho ? "YA ESCRITO ANTES (resumen):\n" + yaHecho + "\n\n" : "") + "ENUNCIADO:\n" + ejercicio;
+  // lo ya escrito: entero si es poco, si no solo lo importante
+  const largo = Object.values(hechos).join("").length;
+  const yaHecho = Object.entries(hechos).map(([r, c]) => [r, largo < 6000 ? c.trim() : resumir(c)]).filter(([, c]) => c).map(([r, c]) => "### " + r + "\n" + c).join("\n\n");
+  const indice = indiceHecho(hechos);
+  const base = (proyecto ? "CODIGO DEL PROYECTO:\n" + proyecto + "\n\n" : "") +
+    (yaHecho ? "YA ESCRITO EN EJERCICIOS ANTERIORES:\n" + yaHecho + "\n\n" : "") +
+    (indice ? "YA EXISTE (no lo vuelvas a escribir; usalo importandolo de su archivo y llamalo con sus parametros):\n" + indice + "\n\n" : "") +
+    "ENUNCIADO:\n" + ejercicio;
 
   // solo pregunta por archivos si el enunciado pide varios
   let rutas = [actual];
   const nombres = ejercicio.match(/[\w\-\/]+\.(py|js|ts|php|java|html|css|txt|json|c|cpp|h)\b/gi) || [];
-  if (nombres.length > 1 || /[├└]/.test(ejercicio) || /paquete|modulo|carpeta|estructura/i.test(ejercicio)) {
+  const hechosCodigo = Object.keys(hechos).filter((r) => !/\.(txt|md)$/i.test(r));
+  if (nombres.length > 1 || hechosCodigo.length > 1 || /[├└]/.test(ejercicio) || /paquete|modulo|carpeta|estructura/i.test(ejercicio)) {
     const g = await llama.createGrammarForJsonSchema({ type: "object", properties: { archivos: { type: "array", minItems: 1, items: { type: "string" } } }, required: ["archivos"] });
     const res = await preguntar(
       "Eres un programador. Dices que archivos de codigo hay que crear para resolver un enunciado.",
       base + "\n\nEl enunciado esta en el archivo " + actual + ". Responde con la lista de rutas relativas de los archivos de codigo que hay que escribir, en el orden en que conviene escribirlos (primero los que importan otros). Si un archivo de datos de prueba hace falta, incluyelo tambien. Si basta con un archivo, usa " + actual + ".",
       { grammar: g, maxTokens: 400 });
     const lista = g.parse(res).archivos.map(normal).filter((r) => r && !r.startsWith("..") && !path.isAbsolute(r));
-    if (lista.length) rutas = [...new Set(lista)];
+    // el archivo del enunciado y los de texto no se tocan (salvo que el enunciado pida crear ese .txt)
+    const valida = (r) => r !== actual && (!/\.(txt|md)$/i.test(r) || new RegExp("crea[^\\n]*" + r.replace(/[.]/g, "\\."), "i").test(ejercicio));
+    const buenas = lista.filter(valida);
+    if (buenas.length) rutas = [...new Set(buenas)];
+    else if (hechosCodigo.length) rutas = hechosCodigo;
     // paquetes de python: su __init__.py aunque el modelo lo olvide
     for (const r of [...rutas]) {
       const d = path.posix.dirname(r);
@@ -210,12 +364,15 @@ async function resolverEjercicio(dir, carpeta, archivoActual, ejercicio, reglas,
     const res = await preguntar(
       "Eres un programador que resuelve enunciados usando el codigo que te pasen del proyecto.\n" + reglas,
       base + (otros ? "\n\nARCHIVOS YA ESCRITOS PARA ESTE EJERCICIO:\n" + otros : "") +
-        "\n\nArchivos de este ejercicio: " + rutas.join(", ") + ".\nEscribe AHORA solo el codigo del archivo " + ruta + " para este ejercicio (no repitas lo que ya hay escrito en ese archivo). Responde solo con el codigo dentro de un bloque ```.",
+        "\n\nArchivos de este ejercicio: " + rutas.join(", ") + ".\nEscribe AHORA solo el codigo del archivo " + ruta + " para este ejercicio (no repitas lo que ya hay escrito en ese archivo). Responde solo con el codigo dentro de un bloque ```.\n\n" + VOCABULARIO,
       { maxTokens: 2500 });
     let existente = "";
     try { existente = fs.readFileSync(path.join(carpeta, ruta), "utf8"); } catch (e) {}
     if (hechos[ruta]) existente += "\n" + hechos[ruta];
     let codigo = pulir(ruta, limpiarCodigo(res), ejercicio, existente);
+    const definidas = {};
+    for (const [r, c] of [...Object.entries(hechos), ...archivos.map((a) => [a.ruta, a.contenido])]) for (const n of Object.keys(funcionesDe(c))) if (!definidas[n]) definidas[n] = r;
+    codigo = arreglarEntreArchivos(ruta, codigo, existente, definidas, duenosEnunciado(ejercicio));
     if (ruta.endsWith("__init__.py") && !/\S/.test(codigo.replace(/^#.*$/gm, ""))) codigo = "";
     archivos.push({ ruta, contenido: codigo });
   }
